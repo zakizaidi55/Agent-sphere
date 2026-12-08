@@ -1,0 +1,32 @@
+# Core API
+fastapi
+uvicorn[standard]
+
+# Persistence
+sqlalchemy
+asyncpg
+alembic
+
+# Validation / settings
+pydantic
+pydantic-settings
+email-validator
+
+# Background execution (milestone 4+)
+redis
+arq
+
+# Workflow execution engine (Milestone 3)
+langgraph
+langchain-core
+langchain-openai
+
+# Auth
+python-jose[cryptography]
+passlib[bcrypt]
+argon2-cffi
+
+# Misc
+httpx
+python-multipart
+greenlet

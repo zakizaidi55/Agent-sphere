@@ -1,0 +1,46 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    container_name: agentsphere-postgres
+    environment:
+      # POSTGRES_USER becomes the initdb bootstrap superuser — used only
+      # by Alembic migrations and the seed script (schema owner / DDL).
+      # Runtime application traffic instead connects as the restricted,
+      # non-superuser `agentsphere_app` role, which is created (NOSUPERUSER,
+      # NOBYPASSRLS) by the `9739ccbae3f5_row_level_security_and_app_role`
+      # migration — not by this compose file — so its password is governed
+      # by `APP_DB_PASSWORD` in backend/.env, not by container env vars.
+      POSTGRES_USER: agentsphere
+      POSTGRES_PASSWORD: agentsphere
+      POSTGRES_DB: agentsphere
+    ports:
+      - "5432:5432"
+    volumes:
+      - agentsphere-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentsphere"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - agentsphere-net
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    container_name: agentsphere-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - agentsphere-net
+
+networks:
+  agentsphere-net:
+    driver: bridge
+
+volumes:
+  agentsphere-postgres-data:

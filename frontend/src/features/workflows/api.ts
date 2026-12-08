@@ -1,0 +1,309 @@
+import { apiClient } from '@/lib/api-client'
+import type {
+  WorkflowExecutionDetail,
+  WorkflowExecutionSummary,
+  WorkflowPublishResult,
+  WorkflowValidationResult,
+} from '@/types/execution'
+import type {
+  WorkflowDefinition,
+  WorkflowDetail,
+  WorkflowSummary,
+  WorkflowVersionSummary,
+} from '@/types/workflow'
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationOptions,
+} from '@tanstack/react-query'
+
+export const workflowKeys = {
+  all: ['workflows'] as const,
+  list: () => [...workflowKeys.all, 'list'] as const,
+  detail: (id: string) => [...workflowKeys.all, 'detail', id] as const,
+  versions: (id: string) => [...workflowKeys.all, 'versions', id] as const,
+}
+
+export const executionKeys = {
+  all: ['executions'] as const,
+  detail: (id: string) => [...executionKeys.all, 'detail', id] as const,
+}
+
+export async function listWorkflows(): Promise<WorkflowSummary[]> {
+  const { data } = await apiClient.get<WorkflowSummary[]>('/workflows')
+  return data
+}
+
+export async function getWorkflow(id: string): Promise<WorkflowDetail> {
+  const { data } = await apiClient.get<WorkflowDetail>(`/workflows/${id}`)
+  return data
+}
+
+export interface CreateWorkflowPayload {
+  name: string
+  description?: string
+}
+
+export async function createWorkflow(
+  payload: CreateWorkflowPayload,
+): Promise<WorkflowDetail> {
+  const { data } = await apiClient.post<WorkflowDetail>('/workflows', payload)
+  return data
+}
+
+export interface SaveDraftPayload {
+  workflowId: string
+  name: string
+  description?: string
+  definition: WorkflowDefinition
+}
+
+export async function saveDraft(
+  payload: SaveDraftPayload,
+): Promise<WorkflowDetail> {
+  const { workflowId, ...body } = payload
+  const { data } = await apiClient.put<WorkflowDetail>(
+    `/workflows/${workflowId}/draft`,
+    body,
+  )
+  return data
+}
+
+export async function deleteWorkflow(id: string): Promise<void> {
+  await apiClient.delete(`/workflows/${id}`)
+}
+
+export async function validateWorkflow(
+  workflowId: string,
+): Promise<WorkflowValidationResult> {
+  const { data } = await apiClient.post<WorkflowValidationResult>(
+    `/workflows/${workflowId}/validate`,
+  )
+  return data
+}
+
+export async function publishWorkflow(
+  workflowId: string,
+): Promise<WorkflowPublishResult> {
+  const { data } = await apiClient.post<WorkflowPublishResult>(
+    `/workflows/${workflowId}/publish`,
+  )
+  return data
+}
+
+export async function executeWorkflow(
+  workflowId: string,
+  inputData: Record<string, unknown>,
+): Promise<WorkflowExecutionSummary> {
+  const { data } = await apiClient.post<WorkflowExecutionSummary>(
+    `/workflows/${workflowId}/execute`,
+    { input_data: inputData },
+  )
+  return data
+}
+
+export async function listWorkflowVersions(
+  workflowId: string,
+): Promise<WorkflowVersionSummary[]> {
+  const { data } = await apiClient.get<WorkflowVersionSummary[]>(
+    `/workflows/${workflowId}/versions`,
+  )
+  return data
+}
+
+export async function restoreWorkflowVersion(
+  workflowId: string,
+  versionNumber: number,
+): Promise<WorkflowDetail> {
+  const { data } = await apiClient.post<WorkflowDetail>(
+    `/workflows/${workflowId}/versions/${versionNumber}/restore`,
+  )
+  return data
+}
+
+export async function getExecution(
+  executionId: string,
+): Promise<WorkflowExecutionDetail> {
+  const { data } = await apiClient.get<WorkflowExecutionDetail>(
+    `/executions/${executionId}`,
+  )
+  return data
+}
+
+export async function cancelExecution(
+  executionId: string,
+): Promise<WorkflowExecutionSummary> {
+  const { data } = await apiClient.post<WorkflowExecutionSummary>(
+    `/executions/${executionId}/cancel`,
+  )
+  return data
+}
+
+export async function retryExecution(
+  executionId: string,
+): Promise<WorkflowExecutionSummary> {
+  const { data } = await apiClient.post<WorkflowExecutionSummary>(
+    `/executions/${executionId}/retry`,
+  )
+  return data
+}
+
+export function useWorkflows() {
+  return useQuery({ queryKey: workflowKeys.list(), queryFn: listWorkflows })
+}
+
+export function useWorkflow(id: string | undefined) {
+  return useQuery({
+    queryKey: workflowKeys.detail(id ?? ''),
+    queryFn: () => getWorkflow(id as string),
+    enabled: Boolean(id),
+  })
+}
+
+export function useCreateWorkflow(
+  options?: UseMutationOptions<WorkflowDetail, Error, CreateWorkflowPayload>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: createWorkflow,
+    ...options,
+    onSuccess: (data, variables, context, mutation) => {
+      queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
+      options?.onSuccess?.(data, variables, context, mutation)
+    },
+  })
+}
+
+export function useSaveDraft(
+  options?: UseMutationOptions<WorkflowDetail, Error, SaveDraftPayload>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: saveDraft,
+    ...options,
+    onSuccess: (data, variables, context, mutation) => {
+      queryClient.setQueryData(workflowKeys.detail(variables.workflowId), data)
+      queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
+      options?.onSuccess?.(data, variables, context, mutation)
+    },
+  })
+}
+
+export function useDeleteWorkflow() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: deleteWorkflow,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
+    },
+  })
+}
+
+export function usePublishWorkflow(
+  options?: UseMutationOptions<WorkflowPublishResult, Error, string>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: publishWorkflow,
+    ...options,
+    onSuccess: (data, workflowId, context, mutation) => {
+      queryClient.invalidateQueries({ queryKey: workflowKeys.detail(workflowId) })
+      queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
+      options?.onSuccess?.(data, workflowId, context, mutation)
+    },
+  })
+}
+
+export function useWorkflowVersions(workflowId: string | undefined) {
+  return useQuery({
+    queryKey: workflowKeys.versions(workflowId ?? ''),
+    queryFn: () => listWorkflowVersions(workflowId as string),
+    enabled: Boolean(workflowId),
+  })
+}
+
+export interface RestoreWorkflowVersionVariables {
+  workflowId: string
+  versionNumber: number
+}
+
+export function useRestoreWorkflowVersion(
+  options?: UseMutationOptions<WorkflowDetail, Error, RestoreWorkflowVersionVariables>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ workflowId, versionNumber }: RestoreWorkflowVersionVariables) =>
+      restoreWorkflowVersion(workflowId, versionNumber),
+    ...options,
+    onSuccess: (data, variables, context, mutation) => {
+      queryClient.setQueryData(workflowKeys.detail(variables.workflowId), data)
+      queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
+      queryClient.invalidateQueries({ queryKey: workflowKeys.versions(variables.workflowId) })
+      options?.onSuccess?.(data, variables, context, mutation)
+    },
+  })
+}
+
+export interface ExecuteWorkflowVariables {
+  workflowId: string
+  inputData: Record<string, unknown>
+}
+
+export function useExecuteWorkflow(
+  options?: UseMutationOptions<
+    WorkflowExecutionSummary,
+    Error,
+    ExecuteWorkflowVariables
+  >,
+) {
+  return useMutation({
+    mutationFn: ({ workflowId, inputData }: ExecuteWorkflowVariables) =>
+      executeWorkflow(workflowId, inputData),
+    ...options,
+  })
+}
+
+export function useExecution(executionId: string | undefined) {
+  return useQuery({
+    queryKey: executionKeys.detail(executionId ?? ''),
+    queryFn: () => getExecution(executionId as string),
+    enabled: Boolean(executionId),
+    refetchInterval: (query) => {
+      const current = query.state.data
+      if (!current) return false
+      return current.status === 'queued' || current.status === 'running' || current.status === 'retrying'
+        ? 1500
+        : false
+    },
+  })
+}
+
+export function useCancelExecution(
+  options?: UseMutationOptions<WorkflowExecutionSummary, Error, string>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: cancelExecution,
+    ...options,
+    onSuccess: (data, executionId, context, mutation) => {
+      queryClient.invalidateQueries({ queryKey: executionKeys.detail(executionId) })
+      options?.onSuccess?.(data, executionId, context, mutation)
+    },
+  })
+}
+
+export function useRetryExecution(
+  options?: UseMutationOptions<WorkflowExecutionSummary, Error, string>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: retryExecution,
+    ...options,
+    onSuccess: (data, executionId, context, mutation) => {
+      queryClient.invalidateQueries({ queryKey: executionKeys.detail(executionId) })
+      queryClient.invalidateQueries({ queryKey: executionKeys.detail(data.id) })
+      options?.onSuccess?.(data, executionId, context, mutation)
+    },
+  })
+}
