@@ -49,6 +49,9 @@ export function WorkflowListPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => navigate('/executions')}>
+            Execution monitoring
+          </Button>
           <Button variant="outline" onClick={() => navigate('/agents')}>
             Manage agents
           </Button>

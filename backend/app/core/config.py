@@ -1,4 +1,5 @@
 from functools import lru_cache
+from decimal import Decimal
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -96,6 +97,12 @@ class Settings(BaseSettings):
     workflow_retry_backoff_max_seconds: int = 300
     workflow_execution_timeout_seconds: int = 120
     workflow_stale_running_timeout_seconds: int = 600
+
+    # --- Milestone 9: execution monitoring / cost estimation ---
+    # Optional per-1k token pricing for rough cost estimates. Leave unset
+    # to disable cost estimation in monitoring responses.
+    openai_input_cost_per_1k_tokens: Decimal | None = None
+    openai_output_cost_per_1k_tokens: Decimal | None = None
 
 
 @lru_cache

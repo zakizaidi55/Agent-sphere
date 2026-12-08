@@ -10,6 +10,7 @@ workers. This module now provides:
 import uuid
 import asyncio
 from datetime import UTC, datetime
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -31,6 +32,10 @@ from app.models.workflow import (
     WorkflowVersion,
 )
 from app.schemas.workflow import WorkflowDefinition
+from app.services.execution_monitoring import (
+    build_execution_event_payload,
+    record_execution_event,
+)
 
 
 class ExecutionError(Exception):
@@ -243,6 +248,7 @@ async def run_execution_attempt(
     execution_id: uuid.UUID,
     tenant_id: uuid.UUID,
     worker_id: str,
+    on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> WorkflowExecution:
     result = await db.execute(
         select(WorkflowExecution)
@@ -255,6 +261,34 @@ async def run_execution_attempt(
     execution = result.scalar_one_or_none()
     if execution is None:
         raise ExecutionError("Execution not found", status_code=404)
+
+    async def _record_event(
+        event_type: str,
+        *,
+        status_value: str | None = None,
+        node_id: str | None = None,
+        node_type: str | None = None,
+        message: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        event = await record_execution_event(
+            db,
+            tenant_id=execution.tenant_id,
+            execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            workflow_version_id=execution.workflow_version_id,
+            event_type=event_type,
+            status=status_value,
+            node_id=node_id,
+            node_type=node_type,
+            retry_count=execution.retry_count,
+            worker_id=worker_id,
+            queue_job_id=execution.queue_job_id,
+            message=message,
+            payload=payload,
+        )
+        if on_event is not None:
+            await on_event(build_execution_event_payload(event))
 
     if execution.status in {
         ExecutionStatus.completed,
@@ -269,6 +303,11 @@ async def run_execution_attempt(
         execution.cancelled_at = datetime.now(UTC)
         execution.completed_at = datetime.now(UTC)
         execution.error_message = "Execution cancelled before start"
+        await _record_event(
+            "execution_cancelled",
+            status_value=execution.status.value,
+            message="Execution cancelled before start",
+        )
         await db.commit()
         await db.refresh(execution)
         return execution
@@ -281,6 +320,11 @@ async def run_execution_attempt(
     if execution.started_at is None:
         execution.started_at = datetime.now(UTC)
     execution.last_heartbeat_at = datetime.now(UTC)
+    await _record_event(
+        "execution_started",
+        status_value=execution.status.value,
+        message="Worker started execution",
+    )
 
     # Retry attempts re-run the graph from scratch for this execution id,
     # so stale node rows from prior attempts must be cleared first.
@@ -322,12 +366,24 @@ async def run_execution_attempt(
         await db.flush()
         node_execution_rows[node_id] = row
         execution.last_heartbeat_at = datetime.now(UTC)
+        await _record_event(
+            "node_started",
+            status_value=execution.status.value,
+            node_id=node_id,
+            node_type=node_type,
+            message=f"Node {node_id} started",
+            payload={"input": input_snapshot},
+        )
 
     async def on_node_complete(
         node_id: str, output: dict | None, error: str | None
     ) -> None:
         row = node_execution_rows[node_id]
         row.completed_at = datetime.now(UTC)
+        if row.started_at and row.completed_at:
+            row.duration_ms = int(
+                (row.completed_at - row.started_at).total_seconds() * 1000
+            )
         if error:
             row.status = NodeExecutionStatus.failed
             row.error_message = error
@@ -335,6 +391,14 @@ async def run_execution_attempt(
             row.status = NodeExecutionStatus.completed
             row.output_data = _to_json_safe(output)
         execution.last_heartbeat_at = datetime.now(UTC)
+        await _record_event(
+            "node_completed" if not error else "node_failed",
+            status_value=execution.status.value,
+            node_id=node_id,
+            node_type=row.node_type,
+            message=(f"Node {node_id} completed" if not error else f"Node {node_id} failed"),
+            payload={"output": output, "error": error, "duration_ms": row.duration_ms},
+        )
         await db.flush()
 
     compiled = compile_workflow(
@@ -362,6 +426,15 @@ async def run_execution_attempt(
         _assert_transition(execution.status, ExecutionStatus.completed)
         execution.status = ExecutionStatus.completed
         execution.output_data = _to_json_safe(final_state.get("final_output", {}))
+        usage = final_state.get("token_usage")
+        if isinstance(usage, dict):
+            execution.metadata_json = {**(execution.metadata_json or {}), "token_usage": usage}
+        await _record_event(
+            "execution_completed",
+            status_value=execution.status.value,
+            message="Execution completed",
+            payload={"final_output": execution.output_data},
+        )
     except asyncio.TimeoutError:
         _assert_transition(execution.status, ExecutionStatus.failed)
         execution.status = ExecutionStatus.failed
@@ -370,11 +443,22 @@ async def run_execution_attempt(
             **(execution.metadata_json or {}),
             "failure_kind": "timeout",
         }
+        await _record_event(
+            "execution_failed",
+            status_value=execution.status.value,
+            message=execution.error_message,
+            payload={"failure_kind": "timeout"},
+        )
     except ExecutionCancelledError:
         _assert_transition(execution.status, ExecutionStatus.cancelled)
         execution.status = ExecutionStatus.cancelled
         execution.error_message = "Execution cancelled"
         execution.cancelled_at = datetime.now(UTC)
+        await _record_event(
+            "execution_cancelled",
+            status_value=execution.status.value,
+            message=execution.error_message,
+        )
     except NodeExecutionError as exc:
         _assert_transition(execution.status, ExecutionStatus.failed)
         execution.status = ExecutionStatus.failed
@@ -383,6 +467,12 @@ async def run_execution_attempt(
             **(execution.metadata_json or {}),
             "failure_kind": "node_error",
         }
+        await _record_event(
+            "execution_failed",
+            status_value=execution.status.value,
+            message=execution.error_message,
+            payload={"failure_kind": "node_error"},
+        )
     except Exception as exc:  # pragma: no cover - defensive
         _assert_transition(execution.status, ExecutionStatus.failed)
         execution.status = ExecutionStatus.failed
@@ -391,6 +481,12 @@ async def run_execution_attempt(
             **(execution.metadata_json or {}),
             "failure_kind": "unexpected_error",
         }
+        await _record_event(
+            "execution_failed",
+            status_value=execution.status.value,
+            message=execution.error_message,
+            payload={"failure_kind": "unexpected_error"},
+        )
     finally:
         execution.completed_at = datetime.now(UTC)
         execution.last_heartbeat_at = datetime.now(UTC)

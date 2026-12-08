@@ -15,6 +15,11 @@ from app.models.workflow import ExecutionStatus
 from app.engine.validation import validate_workflow_definition
 from app.models.workflow import Workflow, WorkflowStatus, WorkflowVersion
 from app.schemas.execution import ExecutionCreate, WorkflowExecutionSummary
+from app.services.execution_events_bus import publish_execution_event
+from app.services.execution_monitoring import (
+    build_execution_event_payload,
+    record_execution_event,
+)
 from app.workers.queue import enqueue_workflow_execution_job
 from app.schemas.workflow import (
     ValidationIssueRead,
@@ -369,6 +374,24 @@ async def execute_workflow_endpoint(
     except ExecutionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    queued_event = await record_execution_event(
+        db,
+        tenant_id=tenant_ctx.tenant_id,
+        execution_id=execution.id,
+        workflow_id=execution.workflow_id,
+        workflow_version_id=execution.workflow_version_id,
+        event_type="execution_queued",
+        status=execution.status.value,
+        retry_count=execution.retry_count,
+        queue_job_id=execution.queue_job_id,
+        message="Execution queued",
+    )
+    await db.commit()
+    await publish_execution_event(
+        str(tenant_ctx.tenant_id),
+        build_execution_event_payload(queued_event),
+    )
+
     try:
         await enqueue_workflow_execution_job(
             str(execution.id),
@@ -378,8 +401,25 @@ async def execute_workflow_endpoint(
     except Exception as exc:
         execution.status = ExecutionStatus.failed
         execution.error_message = f"Failed to enqueue execution job: {exc}"
+        failed_event = await record_execution_event(
+            db,
+            tenant_id=tenant_ctx.tenant_id,
+            execution_id=execution.id,
+            workflow_id=execution.workflow_id,
+            workflow_version_id=execution.workflow_version_id,
+            event_type="execution_enqueue_failed",
+            status=execution.status.value,
+            retry_count=execution.retry_count,
+            queue_job_id=execution.queue_job_id,
+            message="Failed to enqueue execution",
+            payload={"error": str(exc)},
+        )
         await db.flush()
         await db.commit()
+        await publish_execution_event(
+            str(tenant_ctx.tenant_id),
+            build_execution_event_payload(failed_event),
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Unable to enqueue workflow execution",

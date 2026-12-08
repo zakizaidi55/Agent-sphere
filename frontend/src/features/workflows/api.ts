@@ -1,5 +1,8 @@
 import { apiClient } from '@/lib/api-client'
 import type {
+  ExecutionEventRead,
+  ExecutionHistoryRead,
+  ExecutionOverviewRead,
   WorkflowExecutionDetail,
   WorkflowExecutionSummary,
   WorkflowPublishResult,
@@ -28,6 +31,23 @@ export const workflowKeys = {
 export const executionKeys = {
   all: ['executions'] as const,
   detail: (id: string) => [...executionKeys.all, 'detail', id] as const,
+  overview: (from?: string, to?: string) =>
+    [...executionKeys.all, 'overview', from ?? '', to ?? ''] as const,
+  history: (params: ExecutionHistoryParams) =>
+    [
+      ...executionKeys.all,
+      'history',
+      params.page ?? 1,
+      params.pageSize ?? 20,
+      params.status ?? '',
+      params.workflowId ?? '',
+      params.agentId ?? '',
+      params.q ?? '',
+      params.from ?? '',
+      params.to ?? '',
+    ] as const,
+  events: (executionId: string, afterEventId?: number) =>
+    [...executionKeys.all, 'events', executionId, afterEventId ?? 0] as const,
 }
 
 export async function listWorkflows(): Promise<WorkflowSummary[]> {
@@ -145,6 +165,65 @@ export async function retryExecution(
 ): Promise<WorkflowExecutionSummary> {
   const { data } = await apiClient.post<WorkflowExecutionSummary>(
     `/executions/${executionId}/retry`,
+  )
+  return data
+}
+
+export interface ExecutionOverviewParams {
+  from?: string
+  to?: string
+}
+
+export async function getExecutionOverview(
+  params?: ExecutionOverviewParams,
+): Promise<ExecutionOverviewRead> {
+  const { data } = await apiClient.get<ExecutionOverviewRead>('/executions/overview', {
+    params,
+  })
+  return data
+}
+
+export interface ExecutionHistoryParams {
+  page?: number
+  pageSize?: number
+  status?: string
+  workflowId?: string
+  agentId?: string
+  q?: string
+  from?: string
+  to?: string
+}
+
+export async function getExecutionHistory(
+  params: ExecutionHistoryParams,
+): Promise<ExecutionHistoryRead> {
+  const query = {
+    page: params.page ?? 1,
+    page_size: params.pageSize ?? 20,
+    status: params.status,
+    workflow_id: params.workflowId,
+    agent_id: params.agentId,
+    q: params.q,
+    from: params.from,
+    to: params.to,
+  }
+  const { data } = await apiClient.get<ExecutionHistoryRead>('/executions/history', {
+    params: query,
+  })
+  return data
+}
+
+export async function getExecutionEvents(
+  executionId: string,
+  afterEventId?: number,
+): Promise<ExecutionEventRead[]> {
+  const { data } = await apiClient.get<ExecutionEventRead[]>(
+    `/executions/${executionId}/events`,
+    {
+      params: {
+        after_event_id: afterEventId,
+      },
+    },
   )
   return data
 }
@@ -276,6 +355,33 @@ export function useExecution(executionId: string | undefined) {
         ? 1500
         : false
     },
+  })
+}
+
+export function useExecutionOverview(params?: ExecutionOverviewParams) {
+  return useQuery({
+    queryKey: executionKeys.overview(params?.from, params?.to),
+    queryFn: () => getExecutionOverview(params),
+    refetchInterval: 5000,
+  })
+}
+
+export function useExecutionHistory(params: ExecutionHistoryParams) {
+  return useQuery({
+    queryKey: executionKeys.history(params),
+    queryFn: () => getExecutionHistory(params),
+    refetchInterval: 5000,
+  })
+}
+
+export function useExecutionEvents(
+  executionId: string | undefined,
+  afterEventId?: number,
+) {
+  return useQuery({
+    queryKey: executionKeys.events(executionId ?? '', afterEventId),
+    queryFn: () => getExecutionEvents(executionId as string, afterEventId),
+    enabled: Boolean(executionId),
   })
 }
 

@@ -3,7 +3,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -138,3 +138,26 @@ async def get_current_user(
         )
 
     return CurrentUser(user_id=user_id, email=email)
+
+
+async def get_current_user_for_stream(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    access_token: str | None = Query(default=None, alias="access_token"),
+) -> CurrentUser:
+    """SSE/EventSource-compatible auth helper.
+
+    Browser EventSource cannot attach arbitrary Authorization headers in a
+    portable way, so this accepts `?access_token=` as a fallback while still
+    preferring standard Bearer auth when available.
+    """
+
+    if credentials is not None:
+        return await get_current_user(credentials)
+    if not access_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token",
+        )
+
+    manual = HTTPAuthorizationCredentials(scheme="Bearer", credentials=access_token)
+    return await get_current_user(credentials=manual)

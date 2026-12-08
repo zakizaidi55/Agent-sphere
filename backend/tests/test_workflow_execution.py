@@ -419,3 +419,50 @@ async def test_execution_history_and_node_persistence(client, db_session):
     nodes_response = await client.get(f"/api/v1/executions/{history[0]['id']}/nodes")
     assert nodes_response.status_code == 200
     assert len(nodes_response.json()) == 4  # trigger + condition + 2 outputs
+
+
+async def test_execution_monitoring_overview_history_and_events(client, db_session):
+    created = await _create_and_publish(client, _condition_definition(), name="Monitoring WF")
+    queued = await _queue_execution(client, created["id"], {"score": 7})
+    await _process_execution(db_session, queued["id"])
+
+    detail = (await client.get(f"/api/v1/executions/{queued['id']}"))
+    assert detail.status_code == 200
+    detail_body = detail.json()
+    assert "workflowName" in detail_body
+    assert isinstance(detail_body["workflowVersionNumber"], int)
+    assert "currentNodeId" in detail_body
+    assert "estimatedCostUsd" in detail_body
+
+    overview = await client.get("/api/v1/executions/overview")
+    assert overview.status_code == 200
+    overview_body = overview.json()
+    assert overview_body["total"] >= 1
+    assert overview_body["completed"] >= 1
+    assert isinstance(overview_body["recent"], list)
+
+    history = await client.get(
+        "/api/v1/executions/history",
+        params={"page": 1, "page_size": 20, "status": "completed"},
+    )
+    assert history.status_code == 200
+    history_body = history.json()
+    assert history_body["total"] >= 1
+    assert any(item["id"] == queued["id"] for item in history_body["items"])
+
+    events = await client.get(f"/api/v1/executions/{queued['id']}/events")
+    assert events.status_code == 200
+    event_rows = events.json()
+    assert len(event_rows) > 0
+    event_types = {row["eventType"] for row in event_rows}
+    assert "execution_queued" in event_types
+    assert "execution_started" in event_types
+    assert "execution_completed" in event_types
+    assert any(row["eventType"] == "node_started" for row in event_rows)
+
+    nodes_response = await client.get(f"/api/v1/executions/{queued['id']}/nodes")
+    assert nodes_response.status_code == 200
+    nodes = nodes_response.json()
+    completed_nodes = [n for n in nodes if n["status"] == "completed"]
+    assert completed_nodes
+    assert all("durationMs" in node for node in nodes)

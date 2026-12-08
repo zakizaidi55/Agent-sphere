@@ -13,7 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.tenant_context import TenantContext, get_tenant_context
+from app.core.tenant_context import (
+    TenantContext,
+    get_tenant_context,
+    get_tenant_context_for_stream,
+)
 from app.models.identity import Permission, Role, RolePermission
 
 
@@ -66,6 +70,25 @@ def require_role(
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Requires one of roles {list(role_names)}",
+            )
+        return tenant_ctx
+
+    return _dependency
+
+
+def require_permission_for_stream(
+    permission_name: str,
+) -> Callable[..., Coroutine[Any, Any, TenantContext]]:
+    """RBAC dependency variant for SSE/EventSource endpoints."""
+
+    async def _dependency(
+        db: AsyncSession = Depends(get_db),
+        tenant_ctx: TenantContext = Depends(get_tenant_context_for_stream),
+    ) -> TenantContext:
+        if not await _role_has_permission(db, tenant_ctx.role_id, permission_name):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Missing required permission '{permission_name}'",
             )
         return tenant_ctx
 

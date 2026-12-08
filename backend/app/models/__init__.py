@@ -23,6 +23,7 @@ from app.models.identity import (
     User,
 )
 from app.models.workflow import (
+    ExecutionEvent,
     ExecutionStatus,
     NodeExecution,
     NodeExecutionStatus,
@@ -57,6 +58,7 @@ __all__ = [
     "WorkflowStatus",
     "WorkflowVersion",
     "WorkflowExecution",
+    "ExecutionEvent",
     "ExecutionStatus",
     "NodeExecution",
     "NodeExecutionStatus",

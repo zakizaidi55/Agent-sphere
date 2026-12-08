@@ -11,6 +11,11 @@ from app.core.config import get_settings
 from app.core.database import AdminSessionLocal, AsyncSessionLocal
 from app.engine.executor import ExecutionError, run_execution_attempt
 from app.models.workflow import ExecutionStatus, NodeExecution, NodeExecutionStatus, WorkflowExecution
+from app.services.execution_events_bus import publish_execution_event
+from app.services.execution_monitoring import (
+    build_execution_event_payload,
+    record_execution_event,
+)
 
 NON_IDEMPOTENT_NODE_TYPES = {"api_request", "webhook_trigger", "human_approval"}
 
@@ -68,6 +73,41 @@ async def _mark_dead_letter(session, execution: WorkflowExecution, reason: str) 
     await session.flush()
 
 
+async def _record_and_publish(
+    session,
+    execution: WorkflowExecution,
+    *,
+    event_type: str,
+    status_value: str | None = None,
+    message: str | None = None,
+    payload: dict[str, Any] | None = None,
+    worker_id: str | None = None,
+) -> None:
+    event = await record_execution_event(
+        session,
+        tenant_id=execution.tenant_id,
+        execution_id=execution.id,
+        workflow_id=execution.workflow_id,
+        workflow_version_id=execution.workflow_version_id,
+        event_type=event_type,
+        status=status_value,
+        retry_count=execution.retry_count,
+        worker_id=worker_id,
+        queue_job_id=execution.queue_job_id,
+        message=message,
+        payload=payload,
+    )
+    await session.flush()
+    try:
+        await publish_execution_event(
+            str(execution.tenant_id),
+            build_execution_event_payload(event),
+        )
+    except Exception:
+        # Realtime fanout failures should not fail execution processing.
+        return
+
+
 async def process_workflow_execution_job(
     ctx: dict[str, Any], execution_id: str, tenant_id: str
 ) -> None:
@@ -97,6 +137,14 @@ async def process_workflow_execution_job(
             execution.cancelled_at = datetime.now(UTC)
             execution.completed_at = datetime.now(UTC)
             execution.error_message = "Execution cancelled before worker start"
+            await _record_and_publish(
+                session,
+                execution,
+                event_type="execution_cancelled",
+                status_value=execution.status.value,
+                message=execution.error_message,
+                worker_id=worker_id,
+            )
             await session.commit()
             return
 
@@ -106,6 +154,7 @@ async def process_workflow_execution_job(
                 execution_id=execution_uuid,
                 tenant_id=execution.tenant_id,
                 worker_id=worker_id,
+                on_event=lambda payload: publish_execution_event(str(execution.tenant_id), payload),
             )
         except ExecutionError:
             await session.rollback()
@@ -117,11 +166,29 @@ async def process_workflow_execution_job(
         retry_number = result.retry_count + 1
         if retry_number > result.max_retries:
             await _mark_dead_letter(session, result, "max_retries_exceeded")
+            await _record_and_publish(
+                session,
+                result,
+                event_type="execution_dead_lettered",
+                status_value=result.status.value,
+                message="Execution reached max retries",
+                payload={"reason": "max_retries_exceeded"},
+                worker_id=worker_id,
+            )
             await session.commit()
             return
 
         if await _has_completed_non_idempotent_nodes(session, result.id):
             await _mark_dead_letter(session, result, "unsafe_to_retry_non_idempotent_nodes")
+            await _record_and_publish(
+                session,
+                result,
+                event_type="execution_dead_lettered",
+                status_value=result.status.value,
+                message="Execution retry blocked due to non-idempotent side effects",
+                payload={"reason": "unsafe_to_retry_non_idempotent_nodes"},
+                worker_id=worker_id,
+            )
             await session.commit()
             return
 
@@ -135,6 +202,15 @@ async def process_workflow_execution_job(
             **(result.metadata_json or {}),
             "last_retry_backoff_seconds": backoff_seconds,
         }
+        await _record_and_publish(
+            session,
+            result,
+            event_type="execution_retry_scheduled",
+            status_value=result.status.value,
+            message="Execution retry scheduled",
+            payload={"backoff_seconds": backoff_seconds},
+            worker_id=worker_id,
+        )
         await session.commit()
 
     raise Retry(defer=backoff_seconds)
@@ -171,6 +247,14 @@ async def on_worker_startup(ctx: dict[str, Any]) -> None:
                 **(execution.metadata_json or {}),
                 "recovered_after_worker_restart": True,
             }
+            await _record_and_publish(
+                session,
+                execution,
+                event_type="execution_recovered",
+                status_value=execution.status.value,
+                message="Execution recovered after worker restart",
+                payload={"previous_status": "running_or_retrying_or_queued"},
+            )
             recoverable.append(execution)
         await session.commit()
 

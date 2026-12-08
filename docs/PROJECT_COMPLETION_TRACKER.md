@@ -521,7 +521,45 @@ database integration.
 - Full streaming observability/dashboard remains Milestone 9 scope.
 
 ## Milestone 9 — Execution monitoring and observability
-**Status:** Not Started
+**Status:** Complete (local implementation + tests)
+
+**Delivered in code:**
+
+- Monitoring read APIs:
+  - `GET /api/v1/executions/overview`
+  - `GET /api/v1/executions/history`
+  - `GET /api/v1/executions/{id}/events`
+- Realtime stream API:
+  - `GET /api/v1/executions/stream` (SSE, tenant-scoped, heartbeat,
+    backlog replay via `Last-Event-ID`)
+- Event persistence and fanout:
+  - persisted `execution_events` timeline with masking
+  - Redis pub/sub fanout for live execution event updates
+- Worker/runtime lifecycle instrumentation:
+  - execution and node lifecycle events emitted from enqueue, worker
+    attempt runtime, cancellation, retry/dead-letter, and recovery paths
+  - node duration (`duration_ms`) persisted
+- Frontend monitoring UI routes:
+  - `/executions` dashboard + history filters/pagination
+  - `/executions/:executionId` execution timeline + node status/cancel/retry
+  - SSE-driven live refresh behavior
+
+**Validation performed:**
+
+- Backend:
+  - `pytest tests/test_workflow_execution.py tests/test_async_execution_worker.py`
+  - result: **25 passed**
+  - includes new Milestone 9 assertions for overview/history/events payloads
+- Frontend:
+  - `npm test` -> **12 passed**
+
+**Known caveats:**
+
+- `npm run build` in the frontend currently fails due to pre-existing
+  unrelated TypeScript issues in:
+  - `src/features/workflows/rf-adapter.test.ts`
+  - `src/pages/AgentFormPage.tsx`
+  These were not introduced by Milestone 9 changes
 
 ## Milestone 10 — Triggers and automation
 **Status:** Not Started

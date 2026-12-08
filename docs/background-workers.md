@@ -3,6 +3,9 @@
 Milestone 8 moves workflow execution off the API request thread and into
 Redis-backed ARQ workers.
 
+Milestone 9 adds execution monitoring and observability over the async
+runtime using persisted execution events + tenant-scoped SSE streams.
+
 ## Architecture
 
 ```mermaid
@@ -27,6 +30,24 @@ graph LR
   - `POST /api/v1/executions/{id}/cancel`
   - `POST /api/v1/executions/{id}/retry`
   - `GET /api/v1/executions`, `GET /api/v1/executions/{id}`
+  - `GET /api/v1/executions/overview`
+  - `GET /api/v1/executions/history`
+  - `GET /api/v1/executions/{id}/events`
+  - `GET /api/v1/executions/stream` (SSE)
+
+## Monitoring and observability
+
+- Every execution lifecycle transition can be recorded in
+  `execution_events` (queued, started, node started/completed/failed,
+  retry scheduled, completed/failed/cancelled, dead-lettered, recovered).
+- Events are persisted in Postgres (history/replay source of truth) and
+  published to Redis pub/sub for realtime fanout.
+- SSE streams are tenant-scoped and support:
+  - `Last-Event-ID` reconnect semantics
+  - optional execution-specific filtering (`execution_id`)
+  - heartbeat messages for idle periods
+- Event payloads and execution details are masked with sensitive-key
+  redaction before API response/streaming.
 
 ## Execution lifecycle
 

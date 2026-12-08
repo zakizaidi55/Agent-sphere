@@ -15,6 +15,10 @@ export const apiClient = axios.create({
 
 const DEV_TOKEN_STORAGE_KEY = 'agentsphere_dev_token_v2'
 
+export function getDevAccessToken(): string | null {
+  return localStorage.getItem(DEV_TOKEN_STORAGE_KEY)
+}
+
 apiClient.interceptors.request.use((config) => {
   const token = localStorage.getItem(DEV_TOKEN_STORAGE_KEY)
   if (token) {

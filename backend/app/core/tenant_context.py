@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
+from app.core.security import CurrentUser, get_current_user, get_current_user_for_stream
 from app.models.identity import Membership, MembershipStatus
 
 
@@ -98,6 +98,24 @@ async def get_tenant_context(
         tenant_id=membership.tenant_id,
         role_id=membership.role_id,
         membership_status=membership.status,
+    )
+
+
+async def get_tenant_context_for_stream(
+    db: AsyncSession = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user_for_stream),
+    x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
+) -> TenantContext:
+    """Stream-compatible variant of tenant context resolution.
+
+    Shares the same membership-backed tenant validation as
+    `get_tenant_context`, but allows auth via query-token fallback used by
+    browser EventSource clients.
+    """
+    return await get_tenant_context(
+        db=db,
+        current_user=current_user,
+        x_tenant_id=x_tenant_id,
     )
 
 

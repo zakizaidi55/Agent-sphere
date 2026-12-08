@@ -1,6 +1,6 @@
 # API Overview
 
-This document summarizes public backend endpoints implemented through Milestone 7.
+This document summarizes public backend endpoints implemented through Milestone 9.
 
 ## Authentication
 
@@ -42,8 +42,14 @@ This document summarizes public backend endpoints implemented through Milestone 
 ## Workflow Executions
 
 - `GET /api/v1/executions`
+- `GET /api/v1/executions/overview`
+- `GET /api/v1/executions/history`
+- `GET /api/v1/executions/stream` (SSE)
 - `GET /api/v1/executions/{execution_id}`
+- `GET /api/v1/executions/{execution_id}/events`
 - `GET /api/v1/executions/{execution_id}/nodes`
+- `POST /api/v1/executions/{execution_id}/cancel`
+- `POST /api/v1/executions/{execution_id}/retry`
 
 ## AI Agent Management (Milestone 7)
 

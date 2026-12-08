@@ -7,7 +7,7 @@ FastAPI, and LangGraph.
 See [docs/architecture.md](docs/architecture.md) for the full system design
 and milestone plan.
 
-## Status: Milestone 8 — Background workers and asynchronous execution
+## Status: Milestone 9 — Execution monitoring and observability
 
 **Milestone 1** (done): drag-and-drop workflow editor, 6 node types,
 versioned workflow JSON format, workflow CRUD + draft autosave API.
@@ -75,9 +75,6 @@ FastAPI + LangGraph —
 Not yet implemented (planned for later milestones — see
 [docs/architecture.md](docs/architecture.md#milestone-plan)):
 
-- Execution monitoring dashboard (SSE) and full editor integration with
-  the auth endpoints (the editor still uses the Milestone 2 dev-token
-  shortcut).
 - Human-in-the-loop approvals via LangGraph interrupts, automatic
   triggers, webhooks, and scheduling.
 - `api_request` and `human_approval` node executors (the node types exist
