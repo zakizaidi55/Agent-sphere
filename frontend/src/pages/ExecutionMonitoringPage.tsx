@@ -17,7 +17,7 @@ import { getDevAccessToken } from '@/lib/api-client'
 import { useQueryClient } from '@tanstack/react-query'
 import { Activity, RefreshCcw } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 function statusVariant(status: string) {
   if (status === 'completed') return 'success'
@@ -27,7 +27,8 @@ function statusVariant(status: string) {
 
 export function ExecutionMonitoringPage() {
   const queryClient = useQueryClient()
-  const [status, setStatus] = useState('')
+  const [searchParams] = useSearchParams()
+  const [status, setStatus] = useState(searchParams.get('status') ?? '')
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
 

@@ -22,7 +22,7 @@ const sampleDefinition: WorkflowDefinition = {
       type: 'condition',
       name: 'Check',
       position: { x: 200, y: 0 },
-      config: { field: 'input.score', operator: 'greater_than', value: 5 },
+      config: { field: 'input.score', operator: 'greater_than', value: '5' },
       inputMapping: {},
       outputs: [
         { key: 'true', label: 'True' },

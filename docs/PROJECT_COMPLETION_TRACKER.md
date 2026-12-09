@@ -5,7 +5,7 @@
 > "Completed" without an actual, reproducible test run backing it up —
 > see each milestone's "Tests executed" / "Actual test results" fields.
 
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-09 (Milestone 15 complete locally; M12 live provider verification outstanding)
 **Statuses used:** `Not Started` | `In Progress` | `Blocked` | `Completed`
 
 ---
@@ -562,22 +562,345 @@ database integration.
   These were not introduced by Milestone 9 changes
 
 ## Milestone 10 — Triggers and automation
-**Status:** Not Started
+**Status:** Completed (local implementation, tests and docs; **production deployment pending** — nothing deployed)
 
-## Milestone 11 — Human approval system
-**Status:** Not Started
+Full design, security model, config reference and Podman instructions:
+`docs/triggers-and-automation.md`.
+
+**Delivered:**
+
+- **Schedules** (one-time / interval / cron, IANA timezone, DST-aware, start/end
+  dates, enable/disable/pause/resume, next/last run + status). Durable in
+  `workflow_triggers.next_run_at`; hosted as an ARQ cron tick inside the existing
+  worker (and optional `python -m app.scheduler`). `FOR UPDATE SKIP LOCKED` claim +
+  unique `trigger_runs(trigger_id, idempotency_key)` => no duplicate firing across
+  instances; commit-then-enqueue with stranded-execution sweep for crash recovery;
+  misfire coalescing/grace; auto-pause after repeated failures.
+- **Webhooks** (`/api/v1/hooks/{public_id}`): per-trigger endpoint, methods, HMAC
+  signature (timestamp tolerance + replay protection) or shared-secret auth, secrets
+  encrypted at rest and shown once, rotation with grace window, JSON-Schema payload
+  validation, body-size limit, Redis-backed rate limiting, `Idempotency-Key`, delivery
+  log, tenant resolved only via a SECURITY DEFINER lookup.
+- **Events**: extensible registry + dispatcher (workflow completed/failed, agent
+  completed wired to real emitters; approval/KB event types registered, emitters arrive
+  with M11/M13), payload validation, tenant from emitting row, idempotent, recursion
+  guard (chain + depth cap).
+- **Builder**: `schedule_trigger`/`webhook_trigger` nodes are trigger *declarations*
+  (compiled out of the graph, no edges), validated at publish and synced to triggers.
+  New config forms; canvas summaries.
+- **Automation UI** (`/automation`, `/automation/:id`): real backend data; create/edit,
+  pause/resume/enable/disable, schedule preview, webhook endpoint details, one-time secret
+  reveal, rotate secret, execution history, webhook deliveries, delete (API-created).
+- RBAC (`trigger:read|create|update|delete|rotate_secret`), RLS on all new tables,
+  tenant isolation (404 cross-tenant), audit logging (`trigger.*`, no secrets).
+
+**Files created:**
+
+- Backend: `alembic/versions/a3c4d5e6f7a8_triggers_and_automation.py`,
+  `app/models/trigger.py`, `app/schemas/trigger.py`, `app/api/v1/triggers.py`,
+  `app/api/v1/webhooks.py`, `app/core/webhook_rate_limit.py`,
+  `app/services/{schedule_calc,trigger_config,trigger_dispatch,trigger_scheduler,trigger_service,event_registry,event_dispatch,webhook_security}.py`,
+  `app/workers/scheduler_jobs.py`, `app/scheduler.py`,
+  tests `tests/{trigger_helpers,test_schedule_calc,test_trigger_scheduler,test_webhook_triggers,test_triggers_api,test_event_triggers}.py`
+- Frontend: `src/types/trigger.ts`, `src/features/automation/*` (api, ConfigFields, schedule-form (+test),
+  SecretRevealDialog, TriggerFormDialog, TriggerBadges), `src/pages/AutomationPage.tsx` (+test),
+  `src/pages/AutomationDetailPage.tsx`, `e2e/automation.spec.ts`
+- Docs: `docs/triggers-and-automation.md`
+
+**Files modified:** `backend/app/{worker.py,api/v1/router.py,core/config.py,db/seed.py,engine/{compiler,executor,validation}.py,models/__init__.py,services/agent_execution.py,workers/workflow_jobs.py,api/v1/workflows.py}`,
+`backend/{requirements.txt,requirements-lock.txt,.env.example}`, `backend/tests/conftest.py`,
+`frontend/src/{App.tsx,types/workflow.ts,features/workflows/{ConfigPanel.tsx,nodes/index.tsx},pages/WorkflowListPage.tsx}`,
+docs (`README.md`, `API_OVERVIEW.md`, `background-workers.md`, `security.md`, `workflow-definition-schema.md`).
+
+**Migration:** `a3c4d5e6f7a8` (head). `alembic upgrade head` run on the dev DB (which was
+at `e8a1b2c3d4e5`, so it also applied the M9 migration `f9b1c2d3e4f5`); downgrade -1 /
+upgrade head round-trip verified; `python -m app.db.seed` re-run for the new permissions.
+
+**Tests executed (real, 2026-12-08):**
+
+- Backend full suite: `python -m pytest -q` -> **164 passed, 0 failed** (106 pre-existing M1–M9 all still
+  passing + 58 new: schedule calc 13, scheduler 11, webhooks 17, trigger API/RBAC/isolation/publish 8,
+  events 9). Covers one-time/recurring/cron, timezone, DST (spring-forward gap, fall-back overlap,
+  hourly), multi-instance concurrent ticks, restart/misfire/crash-recovery, duplicate prevention,
+  webhook auth/signatures/invalid payloads/rotation (grace + hard cutover)/rate limit/replay/idempotency/
+  size limits/method restrictions, secret non-exposure, event matching/filters/idempotency/loops/depth,
+  tenant isolation, RBAC, RLS lookup under the restricted app role.
+- Frontend: `npx vitest run` -> **22 passed** (6 files); `npx tsc -b` -> clean;
+  `npm run build` -> **succeeds** (it was failing before this milestone on two pre-existing TS errors, now fixed);
+  `npm run lint` -> 0 errors (warnings only); `npx playwright test` -> **2 passed** (existing
+  workflow-builder journey + new Automation journey against the live backend).
+- Live smoke (real Redis + Postgres + ARQ worker + running dev API, app role/RLS): scheduled trigger fired
+  by the cron tick and executed to `completed`; published workflow with webhook+schedule nodes synced
+  triggers, signed webhook -> 202 -> execution `completed`; replay -> 409, bad schema -> 422, unauthenticated -> 401.
+
+**Fixed along the way (pre-existing, outside M10 scope):**
+
+- `arq app.worker.WorkerSettings` registered no functions (ARQ reads the class's own `__dict__`, ignoring the
+  inherited settings), so the CLI worker could not start. `app/worker.py` now declares settings explicitly.
+- Frontend `npm run build` TS errors in `rf-adapter.test.ts` and `AgentFormPage.tsx` (the M9 "known caveat").
+
+**Known limitations / follow-ups:**
+
+- Approval (M11) and KB (M13) events are registered/dispatchable but not emitted yet.
+- Webhook secret is returned once in the create/rotate response (deliberate reading of "never expose
+  secrets"); builder-node webhooks need **Rotate secret** to reveal the first secret.
+- No retention job for `webhook_deliveries` / `trigger_runs`; rate-limited/unknown-id requests aren't persisted.
+- Webhook ingress + scheduler assume the migration/owner DB role bypasses RLS (superuser in the Podman setup).
+- Event triggers have no builder node (API/Automation only); webhook bodies must be JSON.
+- Pre-existing M8 bug, **not fixed**: deleting a workflow that already has executions returns 500
+  (`WorkflowVersion.executions` ORM cascade nulls `workflow_version_id`). Recommend `passive_deletes=True`.
+- Existing deployments must re-run `python -m app.db.seed` to grant the new `trigger:*` permissions.
+- `ARQ cron` granularity means schedules fire within ~`SCHEDULER_POLL_INTERVAL_SECONDS` of the due time.
+
+## Milestone 11 — Human approval system (HITL)
+**Status:** Completed (local implementation, tests and docs; **production deployment pending** — nothing deployed)
+
+Design, pause/resume mechanics, API, RBAC, notifications and Podman instructions: `docs/human-approval.md`.
+
+**Delivered:**
+
+- `human_approval` node is executable: pauses via LangGraph `interrupt()` at a **persistent PostgreSQL checkpoint**
+  (`PostgresCheckpointSaver`, tenant-scoped RLS tables; attached only to workflows containing an approval node),
+  resumes the **same execution** through the existing worker/queue (`waiting_approval` status, resume job
+  `wfresume:{approval_id}`), routes along `approved` / `rejected` (expired follows rejected or fails the run).
+- Approval lifecycle (pending/approved/rejected/cancelled/expired) with assignment to users and/or roles,
+  open assignment, optional self-approval ban, multi-approver quorum (any rejection vetoes), durable expiry
+  (ARQ cron), cancellation, comments, append-only history, audit log, masked + size-limited approver context.
+- Atomic decisions (`SELECT … FOR UPDATE` + one-vote-per-user unique index); duplicate/late decisions -> 409;
+  no duplicate request or duplicate resume; no side-effect replay (earlier nodes not re-run, approval node row reused);
+  no transaction/worker held while waiting; survives worker restarts.
+- Notifications: transactional outbox -> cron fan-out -> in-app notifications, pluggable channel registry
+  (no fake email). `approval.completed` event (M10 registry) now really emitted.
+- APIs `/approvals`, `/notifications`; RBAC `approval:read|decide|manage`; execution-cancel handles `waiting_approval`.
+- Frontend: approval inbox (5 tabs, filters, pagination, notification bell), approval detail (context, history,
+  comments, confirmed approve/reject/cancel), builder config form, run-dialog "waiting" banner, execution status types.
+
+**Files created:** backend — `alembic/versions/b4d5e6f7a8b9_human_approval.py`, `app/models/approval.py`,
+`app/engine/{checkpointer,approval_config}.py`, `app/engine/node_executors/human_approval.py`,
+`app/services/{approval_service,notifications}.py`, `app/schemas/approval.py`, `app/api/v1/approvals.py`,
+`app/workers/approval_jobs.py`, `tests/{approval_helpers,test_approvals,test_approval_notifications}.py`;
+frontend — `src/types/approval.ts`, `src/features/approvals/{api,helpers,NotificationBell}.*`
+(+`helpers.test.ts`), `src/pages/{ApprovalInboxPage,ApprovalDetailPage}.tsx`, `src/pages/ApprovalPages.test.tsx`,
+`e2e/approvals.spec.ts`; docs — `docs/human-approval.md`.
+
+**Files modified:** backend — `app/engine/{compiler,executor,validation,state}.py`, `app/engine/node_executors/__init__.py`,
+`app/models/{workflow,__init__}.py`, `app/core/config.py`, `app/db/seed.py`, `app/api/v1/{router,executions}.py`,
+`app/workers/workflow_jobs.py`, `app/services/trigger_scheduler.py`, `.env.example`, `tests/conftest.py`;
+frontend — `App.tsx`, `types/{workflow,execution}.ts`, `features/workflows/{ConfigPanel,RunWorkflowDialog,api}.*`,
+`features/workflows/nodes/{index,BaseNode}.tsx`, `pages/WorkflowListPage.tsx`; docs — README, API_OVERVIEW,
+background-workers, security, workflow-definition-schema.
+
+**Migration:** `b4d5e6f7a8b9` (head) — applied to the dev DB; `python -m app.db.seed` re-run for `approval:*` permissions.
+
+**Tests executed (real, 2026-12-08):**
+
+- Backend full suite `python -m pytest -q` -> **194 passed, 0 failed** (164 M1–M10 tests still passing + 30 new:
+  22 in `test_approvals.py`, 8 in `test_approval_notifications.py`). Covers: pause persists request + checkpoint;
+  approve/reject resume along the right path; no earlier-node re-run / no duplicate request; duplicate job no-op;
+  duplicate + late decisions; **concurrent decisions (exactly one wins)**; **worker restart while pending** (+ crash
+  between decision and enqueue); assignment RBAC (user/role/open), viewer denied, **cross-tenant 404** on every
+  action; self-approval ban; multi-approver quorum + veto; invalid input; comments/history/audit log; cancellation
+  (requester, manager rules, execution cancel); **expiry** (reject path, fail mode, post-due decision refused);
+  publish-time config validation; **RLS on all new tables**; **full flow under the restricted `agentsphere_app` role**;
+  notifications (role/open/requester fan-out, idempotency, read state, tenant isolation, expiring-soon, failing channel
+  retry/give-up); `approval.completed` triggers a workflow.
+- Frontend: `npx vitest run` -> **33 passed** (8 files); `npx tsc -b` clean; `npm run build` succeeds; `npm run lint`
+  0 errors (warnings only); `npx playwright test` -> **3 passed** (workflow builder, automation, and new approval
+  journey: pause -> inbox -> confirm approve in UI -> workflow completes; run with the ARQ worker up).
+- Live smoke (real API + Redis + Postgres + ARQ worker, restricted app role): execution paused at the approval,
+  worker **hard-killed (`kill -9`) and restarted** while pending, request still in the inbox with masked context,
+  approve -> 200, duplicate approve -> 409, resume job `wfresume:…` ran, execution `completed` via the approved
+  path, notification outbox processed by the cron job.
+
+**Bugs found and fixed (pre-existing, Milestone 8 — they blocked real operation):**
+
+- `POST /workflows/{id}/execute` (and retry, cancel, early worker cancel) returned **500 under the real RLS app role**:
+  `commit()` clears the transaction-local tenant context, so the following `refresh()` could not see the row. Tests used
+  the RLS-bypassing admin role so this was invisible. Fixed by restoring the tenant context after commit; guarded by a
+  regression test that runs execute/worker/decision/cancel as `agentsphere_app`.
+
+**Known limitations:**
+
+- In-app notifications only; no email/external channel (none exists in the codebase; none faked).
+- Approvers can't be re-assigned after creation; the approver sees only author-listed, masked context.
+- Parallel approval nodes in one graph are untested (single shared DB session, checkpoint writes are lock-serialized).
+- Existing databases must re-run `python -m app.db.seed` for `approval:*` permissions.
+- **Still open (pre-existing M8):** deleting a workflow that already has executions returns 500
+  (`WorkflowVersion.executions` ORM cascade); recommend `passive_deletes=True`.
+- Production deployment: **PENDING** (not performed).
 
 ## Milestone 12 — Tools and integrations
-**Status:** Not Started
+**Status:** In Progress — implementation, tests and docs are complete locally, but one acceptance criterion
+("implemented integrations have genuine provider-backed execution") is only partly verified: GitHub, Slack, Google Drive,
+Brave Search and the OAuth flows need real credentials to be checked live (SMTP and HTTP were exercised for real).
+**Production deployment pending — nothing deployed.**
+Design, security model, developer guide, OAuth setup and Podman instructions: `docs/tools-and-integrations.md`.
+
+**Delivered**
+- Central registry (`app/tools`): `ToolSpec` (id, name, description, category, version, input/output JSON schema,
+  risk, required permissions, timeout, retry policy, availability, per-agent settings schema, approval policy);
+  registration/discovery/validation/execution; adding a tool needs no change to the agent engine.
+- Integrations: HTTP/REST (GET/POST/PUT/PATCH/DELETE, headers, query, JSON body, bearer/basic/API-key auth),
+  GitHub (list repos, get repo, list/create issue, list/get pull request), Slack (post message, list/get channels,
+  channel allow-list), email over SMTP (recipient/domain restrictions, header-injection checks), Google Drive
+  (list, metadata, read Docs/Sheets/Slides/text, folder allow-list), web search (Brave).
+- Connections: `integration_connections` (forced RLS), Fernet `MultiFernet` encryption with keys from env,
+  binding to tenant+connection, rotation, revocation (ciphertext destroyed), health checks, tenant vs user-scoped,
+  OAuth2 (GitHub/Slack/Google) with signed, expiring, user-bound state and Google token refresh.
+- Agent integration: LLM tool-calling loop inside `execute_agent`; transcript persisted per step; idempotent
+  `tool_executions` ledger; every call re-authorised server-side (tool enabled on version, schema, invoking user
+  permissions, read-only vs read/write, connection ownership, limits, rate limit, approval).
+- Human approval (M11 reuse): configurable per tool (`never|always|policy`), bound to `hash(tool,args,connection)`,
+  worker released while waiting, LLM not re-asked on resume, `arguments_changed` refusal, reject/expire never executes.
+- Monitoring: `tool_executions` (id, tool+version, agent/workflow execution ids, tenant, timestamps, status,
+  duration, sanitised input/output metadata, error, attempts, approval id) + M9 events `tool_call_*`.
+- Security: SSRF protections (see doc), prompt-injection hygiene, no shell/Python/filesystem tools.
+- Frontend: Tools & integrations page (catalog + details, connections with masked forms/health/rotate/disconnect,
+  OAuth-not-configured state, execution history), OAuth callback page, agent form tool editor (enable, connection,
+  read/write, allow-lists, approval policy, limits), agent detail tools, builder shows the agent's tools.
+- Migration `c5e6f7a8b9c0`; seed adds `tool:read|execute|manage`, `integration:read|manage` (re-run `python -m app.db.seed`).
+
+**Files (created)** backend: `core/crypto.py`; `models/integration.py`; `tools/{base,registry,net}.py`;
+`tools/providers/{_common,http_tool,github,slack,email_tool,gdrive,web_search,__init__}.py`;
+`services/{connections,oauth,tool_runtime,agent_tool_loop,agent_tools}.py`; `api/v1/{tools,integrations}.py`;
+migration `c5e6f7a8b9c0_tools_and_integrations.py`; tests `tool_helpers`, `test_tool_registry`, `test_ssrf`,
+`test_integrations_api`, `test_tool_providers`, `test_agent_tools`. Frontend: `types/tools.ts`,
+`features/tools/{api,helpers,ConnectDialog,AgentToolsEditor}.ts(x)` (+2 test files), `pages/ToolsPage.tsx` (+test),
+`pages/OAuthCallbackPage.tsx`, `e2e/tools.spec.ts`. Docs: `docs/tools-and-integrations.md`.
+**Modified** `core/config.py`, `models/{agent,__init__}.py`, `schemas/agent.py`, `api/v1/{agents,router}.py`,
+`services/{agent_execution,model_providers,approval_service}.py`, `engine/executor.py`,
+`engine/node_executors/ai_agent.py`, `db/seed.py`, `.env.example`, README, API_OVERVIEW, security docs;
+frontend `App.tsx`, `AgentFormPage`, `AgentDetailPage`, `WorkflowListPage`, `ConfigPanel`, `types/agent.ts`.
+
+**Tests executed (actual results)**
+- Backend `pytest`: **306 passed, 0 failed** (194 pre-existing + 112 new).
+  New coverage: registry/discovery/schema validation, encryption/binding/key rotation, credential rotation &
+  revocation, tenant isolation, RBAC, OAuth (start/callback/state tamper/expiry/refresh, mocked provider), SSRF
+  (private/loopback/metadata/IPv6/mapped/obfuscated IPs, rebinding, redirects, header injection, size/timeouts),
+  provider request shaping + error mapping, a REAL SMTP conversation against a local server, agent tool loop,
+  multiple calls, unauthorised tool, invalid args, limits, prompt-injection data handling, history masking,
+  approval pause/approve/reject/argument-binding/policy/two-gates, runtime timeout/crash/permission/connection checks.
+- Frontend: vitest **50 passed**; `tsc -b` clean; `npm run build` OK; lint 0 errors (warnings only).
+- Playwright: 4 passed (builder, automation, approvals, tools) against the real API + Vite (+ worker).
+- **Live local verification (real stack, restricted RLS role):** real LLM (`qwen2.5:7b` via local Ollama) called
+  `http.request` against a local HTTP server — stored credential injected server-side, history recorded, injected
+  instructions in the result ignored; approval-gated POST: execution paused with nothing sent, approve → exactly one
+  POST with the approved body, reject → nothing sent; live SSRF probes (metadata IP, loopback, `file://`) blocked.
+  Temporary data was removed afterwards. `TOOL_HTTP_ALLOW_PRIVATE_NETWORKS` was enabled only on the throw-away
+  verification API instance.
+
+**Genuine vs needs credentials**
+- Exercised for real here: SMTP delivery (local server), HTTP tool + approval + LLM tool calling (local server + local Ollama).
+- **Implemented, mocked-transport tested only, NOT verified live:** GitHub, Slack, Google Drive, Brave Search, and the
+  GitHub/Slack/Google OAuth flows (no credentials available). OpenAI's hosted tool-calling was also not run.
+
+**Bugs found and fixed along the way**
+- Pre-existing, visible only under the RLS app role: `POST /agents/{id}/publish` returned 500 (confirmed live);
+  same commit-then-read pattern fixed in the other agent endpoints and `execute_agent`.
+- Checkpoint background writes could overlap node use of the shared DB session ("another operation is in progress")
+  once more node types used the checkpointer → `durability="sync"`.
+- Argument validation messages echoed offending values (found by a test) → messages now built from the schema only.
+- Header-name regex used `match` with `$` (accepted a trailing newline, found by a test) → `fullmatch` everywhere.
+- IP-literal hosts are now checked directly instead of trusting the resolver.
+
+**Known limitations / security limitations**
+- See "Genuine vs needs credentials". Revocation is local only (provider token stays valid until revoked there).
+- GitHub OAuth apps cannot grant read-only private-repo access (use a fine-grained PAT); Drive folder restriction is
+  direct-parent only; SMTP is the only mail transport; tool calls within one model turn run sequentially.
+- A paused agent's transcript remains (inert) if the workflow is cancelled while waiting.
+- Prompt-injection defence is mitigation (untrusted wrapping + capability limits), not a guarantee.
+- Per-tenant tool rate limit falls back to a per-process counter if Redis is unavailable.
+- Agent `model_provider` is still `openai`-only in the schema; the tool loop honours server-level `LLM_PROVIDER=ollama`.
+- Still open (pre-existing M8): deleting a workflow that already has executions returns 500.
+- Existing databases must re-run `python -m app.db.seed`; production needs `INTEGRATION_ENCRYPTION_KEYS` set.
+- Production deployment: **PENDING** (not performed).
 
 ## Milestone 13 — Knowledge base and RAG
-**Status:** Not Started
+**Status:** Completed locally (implementation, tests, live local verification, docs). **Production deployment pending — nothing deployed.**
+Note: Milestone 12 remains *In Progress* (live GitHub/Slack/Drive/Brave/OAuth verification outstanding); M13 does not depend on it.
+Architecture, ingestion, chunking, embeddings, pgvector, retrieval, citations, security, Podman: `docs/knowledge-base-rag.md`.
+
+**Delivered**
+- pgvector: local image `infra/postgres/Containerfile` (pgvector v0.8.1 on the same Alpine base; data volume preserved), migration `d6f7a8b9c0d1`
+  (`vector(768)`, HNSW cosine index, forced RLS on 4 tables, FK from agent assignments).
+- Knowledge bases (CRUD, enable/disable, retrieval settings, doc/chunk/storage stats, derived status); document upload
+  (PDF, DOCX, TXT, MD, CSV) with extension+MIME+content validation, size/quota/duplicate checks; async ARQ processing, reprocess, delete,
+  stranded-job sweeper; scanned PDFs fail with an explicit no-OCR error.
+- Chunking strategies (recursive/fixed; sections, page-exact, stable ids); embedding provider abstraction (OpenAI-compatible: OpenAI / Ollama),
+  batching, retries, dimension checks, embedding reuse; retrieval service with SQL-level tenant/KB isolation, threshold (no padding), filters, optional lexical rerank.
+- Agents: KB assignment + retrieval config, `knowledge.search` tool with execution-time authorisation, deterministic auto-retrieval, grounding prompt, verified citations
+  (`citations`, `unverifiedCitations`, `retrievedSources`, `grounded`), honest no-context behaviour, workflow node pass-through.
+- Frontend: KB dashboard, detail (documents, status polling, errors, reprocess/delete with confirmation, chunk viewer, retrieval settings, test search, usage), agent KB selector, agent detail KBs + citations.
+- Permissions `knowledge:read|write|delete` (re-run `python -m app.db.seed`).
+
+**Tests executed (actual)**
+- Backend `pytest`: **384 passed, 0 failed** (306 prior + 78 new: parsing/chunking 25, embeddings 11, knowledge base 26, agent/RAG 16).
+- Frontend: vitest **67 passed**; `tsc -b` clean; `npm run build` OK; lint 0 errors (warnings only). Playwright **6 passed** (incl. 2 new knowledge specs against real API + worker + pgvector).
+- Isolation evidence: SQL-text assertion (tenant, KB `= ANY`, threshold, ORDER BY/LIMIT inside the statement); identical content in two tenants; retrieval with authorisation deliberately bypassed still returns nothing; RLS under the `agentsphere_app` role (no context / other tenant ⇒ 0 rows, cross-tenant insert rejected); every API route 404s for another tenant; full ingest+retrieve under the app role.
+- **Live local run (real worker, local Postgres+pgvector, Ollama `nomic-embed-text` 768-dim, real `qwen2.5:7b`)**: 6 mixed files processed in 2s (scanned PDF failed with OCR message; duplicate 409; `.exe` 415); correct top hit for 5/5 relevant queries (0.71–0.90), unrelated ≤ 0.44; grounded answers cited `refund_policy.pdf` p.1 and p.2 correctly; unanswerable question answered "the knowledge base does not contain…"; injected "ignore previous instructions" document was flagged and not followed; reprocess kept stable chunk ids; EXPLAIN uses `ix_kb_chunks_embedding_hnsw`; doc/KB deletion removed all chunks and blobs. Temporary data removed.
+
+**Findings fixed during the milestone**: model skipped the search tool and wrongly claimed no answer ⇒ deterministic auto-retrieval; chunks crossed page boundaries (imprecise page citations) ⇒ page-bounded chunking; nomic needs task prefixes ⇒ configurable prefixes; post-commit refresh under RLS.
+
+**Known limitations**: no OCR; blobs stored in Postgres (≲20 MB files); one embedding model/dimension per database (change = migration + re-embed); similarity thresholds are model-specific (default 0.3 suits OpenAI, ≈0.65 suited nomic) and need calibration; lexical rerank only; DOCX has no pages; citation validity is checked against retrieved sources but claim-to-passage support is not verified; prompt-injection resistance is mitigation (live evidence is a single model); API and worker must share embedding config; OpenAI embeddings were **not** run live (no key) — only mocked-HTTP tested; `docker.io` pgvector image not used, local image built from source.
+- Production deployment: **PENDING** (not performed).
 
 ## Milestone 14 — SaaS workspace and usage management
-**Status:** Not Started
+**Status:** Completed locally (implementation, tests, live local verification, docs); **production deployment pending — nothing deployed**. All acceptance criteria verified locally except where stated under limitations; Milestone 12's live-provider gap remains open and is unrelated.
+Architecture, metering rules, quota algorithm, API list, limitations: `docs/workspace-usage.md`. **No payment processing/billing provider exists and none is simulated.**
+
+**Scope delivered**
+- Workspace (= tenant) settings, deactivate/reactivate/soft-delete with name confirmation, tenant-status enforcement (423), ownership transfer, invitation list/revoke/extend/decline,
+  member activity, audit-log API; member/role/suspend/remove reused from M4.1 (no second permission system; new permissions added to the existing catalog).
+- Plans (Free/Starter/Professional/Enterprise) as central data, workspace subscriptions with history + reserved provider columns, safe upgrade/downgrade (downgrade refused while over limits),
+  platform-admin plan/override management.
+- Idempotent usage ledger + day/month rollups; provider-reported vs estimated vs measured; cost only with configured pricing.
+- Centralised quota service: advisory-locked static checks, monthly consume/reserve/commit/release, concurrency leases, stale-reservation expiry (cron), structured 402/423 errors, warning thresholds.
+- Frontend: Workspace page (details, switcher, members, invitations, activity, danger zone), Usage dashboard, Plans page, global quota banner.
+
+**Database/migration** `e7a8b9c0d1e2`: `plans`, `workspace_subscriptions`, `usage_events`, `usage_rollups`, `quota_reservations`, `usage_warnings`; forced RLS on the five tenant tables; `plans` read-only and `audit_logs`
+UPDATE/DELETE revoked for the app role; `invitation_status` += `declined`; seeds plans; grandfathers every existing workspace on Enterprise. Verified from a clean database (upgrade → downgrade → upgrade).
+
+**Enforcement integration points**: agents, workflows, knowledge bases, document upload (count+storage), integrations (count + plan provider list, re-checked at tool run), member invitations/reactivation, workflow execution
+creation (reserve) → worker start (commit + concurrency slot), agent executions, LLM tokens (reserve/reconcile + per-turn guard), tool calls, KB processing + embedding tokens (+ retrieval query embeddings), triggers.
+
+**Tests executed (actual)**
+- Backend `pytest` (full suite): **442 passed, 0 failed** (384 prior + 58 new).
+  New: `test_billing_core` 22 (plan resolution, idempotency, rollups, aggregation, static/monthly quota, **concurrent races**, reserve/commit/release, expiry, leases, thresholds, inactive workspace, plan changes),
+  `test_workspace_api` 13 (**real JWT auth**: switching, settings RBAC, lifecycle, ownership transfer, member limits, invitations, audit immutability under the app role, self-service plan change, platform-admin RBAC),
+  `test_usage_quota_integration` 23 (API/agent/tool/KB/worker quotas, concurrency deferral, usage APIs + RBAC, tenant isolation, RLS forgery, trigger quota).
+- Frontend: vitest **95 passed** (67 prior + 28 new); `tsc -b` clean; `npm run build` OK; lint 0 errors.
+- Playwright: **9 passed** (6 prior + 3 new workspace/usage/plans specs) against the real API.
+- Migration check: fresh DB `alembic upgrade head` → `downgrade -1` → `upgrade head` OK; plans seeded; 5 RLS policies present.
+- **Live local verification** (real JWT, RLS app role, real worker, real Ollama LLM/embeddings; data removed afterwards): new workspace on Free; 4th agent and 2nd KB rejected with structured 402; token usage recorded as
+  `provider` (Ollama-reported) and embedding usage as `provider`; with a 2-execution allowance the 3rd was rejected, executions completed, usage/reservations reconciled; 8 parallel agent creations with 3 slots left → exactly 3 succeeded;
+  with concurrency 1 the second job was **deferred by the worker ("retrying job in 10.00s") and then completed — not failed**.
+
+**Bugs found and fixed during the milestone**: missing import in the workflows API (caught by the regression suite); an infinite refetch loop in the Workspace error state (caught by a frontend test; switcher no longer reuses the failing query);
+pre-existing: none new.
+
+**Known limitations**: see `docs/workspace-usage.md` §11 (scheduled runs blocked by quota count as failed trigger runs; multi-turn agent runs can overshoot the token limit by their final turns; estimates are chars÷4; no admin UI for platform
+plan management; soft-delete only; in-app warnings only, no email; real billing/payments intentionally absent). Not verified: behaviour with a real payment provider (none), multi-process/multi-host worker contention beyond the Postgres advisory-lock tests.
+Production deployment: **PENDING** (not performed).
 
 ## Milestone 15 — Complete frontend experience
-**Status:** Not Started
+**Status:** Completed locally (implementation, tests, docs). **Production deployment pending — nothing deployed.** Details: `docs/frontend.md`.
+
+**Delivered**
+- App shell: grouped, permission-aware sidebar (spec sections), breadcrumbs, workspace switcher, notifications, account menu, mobile drawer, skip link, global quota banner, toasts.
+- Auth: login/register/onboarding, route protection with return-to, single-flight refresh-token rotation, logout (server-side revoke), expired-session redirect; dev session kept for local work only.
+- Dashboard from live data (agents, workflows, executions overview, approvals, triggers, knowledge, usage/remaining quota, audit activity), 24h/7d/30d filter, deep-linking tiles, per-tile errors, skeletons, empty states.
+- Agents: search/status filter, create, **edit → new draft version**, duplicate, archive/restore, confirmed delete, versions/publish/test (existing). Workflows: search/filter, rename, duplicate, archive/restore, confirmed delete; builder embedded in the shell (React Flow unchanged).
+- Executions: error details, duration, tokens/cost only when reported, masked + permission-gated input/output inspector, per-node data, related tool calls/agents/approvals links. Admin pages split into Team, Audit Logs, Settings; Integrations vs Tool Registry.
+- Backend additions: `GET /workspace` returns `permissions`+`user`; `POST /workflows/{id}/archive|unarchive`; **fixed the long-standing M8 bug** (deleting a workflow with executions returned 500).
+
+**Tests executed (actual)**
+- Backend `pytest` (full): **447 passed, 0 failed** (442 prior + 5 new: lifecycle/archive/delete-with-executions/permissions).
+- Frontend vitest: **153 passed** (95 prior + 58 new: nav/breadcrumbs, route protection + session refresh, auth pages, toast/query policy, app shell incl. mobile drawer & permission filtering, dashboard, workflow/agent management, agent edit, execution detail). `tsc -b` clean; `npm run build` OK; lint 0 errors.
+- Playwright: **16 passed** against the real API + worker (9 prior + 7 new: app shell navigation/breadcrumbs/tile links/404/account menu, mobile viewport drawer + no horizontal overflow, real sign-up→onboarding→sign-out→sign-in with route protection, agent journey, workflow journey; builder/approvals/knowledge/workspace specs updated for the shell).
+- Bugs found by tests and fixed: first-match `aside` selector broke the builder e2e after the shell was added (spec updated; builder behaviour unchanged).
+
+**Known limitations**: UI permission hiding is presentational (backend enforces); "Workflow Builder" nav opens the create dialog; duplicate/archive act on drafts and don't copy triggers/history; run-payload masking is key-name based; `Dialog` primitive has no focus trap/Escape handling; no dark mode, i18n, or persisted toasts; only executions/notifications update live, other lists refresh on mutation/reload; responsive behaviour verified at one mobile viewport (390px) and desktop only, no visual regression suite or screen-reader audit.
+- Production deployment: **PENDING** (not performed).
 
 ## Milestone 16 — Security hardening
 **Status:** Not Started
@@ -599,9 +922,45 @@ approval. `podman-compose.yml` exists for local dev only; no CI/CD
 pipelines, container registries, or production environments have been
 configured or provisioned.
 
+## Demo workflows (post-milestone validation)
+
+**Status:** Completed locally (created, published, and executed)
+
+**Summary:** Three demo workflows were created using existing node types,
+workflow APIs, and worker runtime (no webhook trigger):
+
+- `Demo Workflow - HR Offer Approval`
+- `Demo Workflow - Customer Support Triage`
+- `Demo Workflow - Integration Failure Path`
+
+The setup is idempotent and documented in `backend/scripts/create_demo_workflows.py`.
+It reuses a real integration connection (`Demo HTTP Integration`),
+updates workflow drafts by name, publishes them, and runs scenario
+validation checks end-to-end.
+
+**Runtime validations executed (actual):**
+
+- human approval pause/resume approve path (`waiting_approval` -> `completed`)
+- human approval pause/resume reject path (`waiting_approval` -> `completed`)
+- support triage success path with real API + transform + AI (`completed`)
+- failure path from real HTTP 503 (`failed`)
+
+**Execution evidence from latest successful run:**
+
+- HR approve: `7ba2b093-8552-4b45-80e9-37017d28ff31`
+- HR reject: `913a4ea7-5add-4e45-9355-4898d01ba251`
+- Support success: `c27aab8e-ad08-4dee-a93e-0f8fcdc96465`
+- Failure expected: `9958e09b-b06a-403b-8b7d-f3fcc6fa81f7`
+
+**Docs:** See `docs/DEMO_WORKFLOWS.md` for workflow definitions,
+node chains, and run command.
+
+**Deployment:** Not performed. Production deployment remains pending.
+
 ## Session continuity notes
 
-- Resume point: Milestone 8 is complete in code/tests/docs. Milestone 7
+- Resume point (updated): Milestone 12 is implemented in code/tests/docs but NOT closed: live checks for GitHub/Slack/Drive/Brave/OAuth are outstanding (need credentials). Milestones 13, 14 and 15 are complete locally. Milestone 16 has NOT been started. Production deployment remains PENDING explicit approval.
+- Earlier note: Milestone 8 is complete in code/tests/docs. Milestone 7
   still carries its prior live-provider credential verification caveat in
   this tracker section; decide whether to close that historical blocker
   or leave it as-is before starting Milestone 9.

@@ -105,6 +105,108 @@ class Settings(BaseSettings):
     openai_output_cost_per_1k_tokens: Decimal | None = None
 
 
+    # --- Milestone 14: workspaces, plans, usage ---
+    # Plan assumed for workspaces that have no subscription row (legacy rows /
+    # direct inserts). New workspaces get `default_plan_key` explicitly.
+    legacy_default_plan: str = "enterprise"
+    default_plan_key: str = "free"
+    # Owners may switch plans themselves only while no billing provider exists.
+    plan_self_service: bool = True
+    quota_reservation_ttl_seconds: int = 86_400
+    quota_lease_ttl_seconds: int = 900
+    quota_slot_retry_seconds: int = 10
+    embedding_cost_per_1k_tokens: Decimal | None = None
+
+    # --- Milestone 13: knowledge base & RAG ---
+    # Embeddings: "openai" or "ollama" (both speak the OpenAI /embeddings API).
+    # The vector column is created with `embedding_dimensions` dimensions; the
+    # configured value MUST equal the column dimension (checked before use).
+    embedding_provider: Literal["openai", "ollama"] = "openai"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimensions: int = 768
+    embedding_batch_size: int = 64
+    embedding_timeout_seconds: int = 30
+    embedding_max_retries: int = 4
+    embedding_base_url: str | None = None  # defaults per provider
+    ollama_embedding_model: str = "nomic-embed-text"
+    # Task prefixes for models trained with them (None = model default, "" = none).
+    embedding_document_prefix: str | None = None
+    embedding_query_prefix: str | None = None
+    kb_max_file_bytes: int = 20 * 1024 * 1024
+    kb_max_documents_per_kb: int = 500
+    kb_max_storage_bytes_per_tenant: int = 1024 * 1024 * 1024
+    kb_max_pdf_pages: int = 500
+    kb_max_extracted_chars: int = 5_000_000
+    kb_max_chunks_per_document: int = 5000
+    kb_parse_timeout_seconds: int = 60
+    kb_default_chunk_size: int = 1000
+    kb_default_chunk_overlap: int = 150
+    kb_max_docx_uncompressed_bytes: int = 100 * 1024 * 1024
+    kb_stranded_pending_seconds: int = 120
+    kb_stale_processing_seconds: int = 900
+    kb_max_processing_attempts: int = 3
+    kb_search_max_top_k: int = 20
+
+    # --- Milestone 12: tools & integrations ---
+    # Comma-separated Fernet keys, newest first (older keys only decrypt, so
+    # keys can be rotated). Required outside development; in development a key
+    # is derived from `jwt_secret`. Keys never live in the database.
+    integration_encryption_keys: str | None = None
+    # Public base URL used to build OAuth redirect URIs (local dev only here).
+    oauth_redirect_base_url: str = "http://localhost:5173"
+    oauth_state_ttl_seconds: int = 600
+    github_oauth_client_id: str | None = None
+    github_oauth_client_secret: str | None = None
+    slack_oauth_client_id: str | None = None
+    slack_oauth_client_secret: str | None = None
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: str | None = None
+    # Tool runtime limits.
+    tool_default_timeout_seconds: int = 20
+    tool_max_timeout_seconds: int = 60
+    tool_max_response_bytes: int = 1_048_576
+    tool_max_result_chars_to_llm: int = 12_000
+    tool_max_calls_per_agent_run: int = 10
+    tool_hard_max_calls_per_agent_run: int = 25
+    tool_rate_limit_per_minute: int = 120
+    tool_loop_max_seconds: int = 300
+    tool_http_max_redirects: int = 3
+    # DEV/TEST ONLY: lets the generic HTTP tool reach private addresses. Never
+    # honoured when ENVIRONMENT is not "development"/"test".
+    tool_http_allow_private_networks: bool = False
+    tool_http_allowed_ports: str = "80,443"
+    smtp_default_timeout_seconds: int = 15
+
+    # --- Milestone 10: triggers & automation ---
+    # Fernet key (urlsafe base64, 32 bytes) used to encrypt webhook secrets
+    # at rest. Required outside development; in development a key is
+    # derived from `jwt_secret` so local setups work without extra config.
+    trigger_secret_encryption_key: str | None = None
+    scheduler_poll_interval_seconds: int = 10
+    scheduler_batch_size: int = 50
+    # A due run older than this is skipped (recorded as `skipped_misfire`)
+    # instead of firing late; missed recurring slots are coalesced.
+    scheduler_misfire_grace_seconds: int = 3600
+    scheduler_min_interval_seconds: int = 60
+    scheduler_auto_pause_after_failures: int = 5
+    scheduler_stranded_execution_seconds: int = 60
+    trigger_max_per_workflow: int = 20
+    trigger_max_active_executions_per_workflow: int = 50
+    webhook_max_body_bytes: int = 262_144
+    webhook_rate_limit_per_minute: int = 60
+    webhook_signature_tolerance_seconds: int = 300
+    webhook_secret_rotation_grace_seconds: int = 3600
+    webhook_rate_limit_backend: Literal["redis", "memory"] = "redis"
+    event_trigger_max_depth: int = 3
+
+    # --- Milestone 11: human approval ---
+    approval_expiring_soon_seconds: int = 3600
+    approval_max_context_bytes: int = 50_000
+    approval_max_comment_chars: int = 5_000
+    notification_batch_size: int = 100
+    notification_max_attempts: int = 5
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

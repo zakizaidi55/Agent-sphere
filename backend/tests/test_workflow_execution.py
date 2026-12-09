@@ -190,6 +190,16 @@ async def _process_execution(db_session, execution_id: str):
         )
 
 
+async def _set_max_retries(db_session, execution_id: str, max_retries: int):
+    async with db_session() as session:
+        result = await session.execute(
+            select(WorkflowExecution).where(WorkflowExecution.id == uuid.UUID(execution_id))
+        )
+        execution = result.scalar_one()
+        execution.max_retries = max_retries
+        await session.commit()
+
+
 async def test_create_workflow(client):
     response = await client.post("/api/v1/workflows", json={"name": "New Workflow"})
     assert response.status_code == 201
@@ -466,3 +476,129 @@ async def test_execution_monitoring_overview_history_and_events(client, db_sessi
     completed_nodes = [n for n in nodes if n["status"] == "completed"]
     assert completed_nodes
     assert all("durationMs" in node for node in nodes)
+
+
+def _api_transform_delay_definition() -> dict:
+    return {
+        "schemaVersion": 1,
+        "nodes": [
+            {
+                "id": "trigger_1",
+                "type": "manual_trigger",
+                "name": "Start",
+                "position": {"x": 0, "y": 0},
+                "config": {},
+            },
+            {
+                "id": "transform_1",
+                "type": "transform_data",
+                "name": "Transform",
+                "position": {"x": 1, "y": 0},
+                "config": {
+                    "mode": "template",
+                    "expression": '{"ticket":"{{ input.ticketId }}","team":"{{ input.team }}"}',
+                },
+            },
+            {
+                "id": "api_1",
+                "type": "api_request",
+                "name": "API",
+                "position": {"x": 2, "y": 0},
+                "config": {
+                    "method": "POST",
+                    "url": "https://example.com/v1/process",
+                    "headers": {"x-workflow": "demo"},
+                    "body": '{"payload": {{ node_outputs.transform_1.result }}}',
+                    "timeoutMs": 5000,
+                },
+            },
+            {
+                "id": "delay_1",
+                "type": "delay",
+                "name": "Delay",
+                "position": {"x": 3, "y": 0},
+                "config": {"durationSeconds": 0},
+            },
+            {
+                "id": "output_1",
+                "type": "output",
+                "name": "Output",
+                "position": {"x": 4, "y": 0},
+                "config": {"output_key": "result", "source_node_id": "api_1"},
+            },
+        ],
+        "edges": [
+            {"id": "e1", "source": "trigger_1", "target": "transform_1"},
+            {"id": "e2", "source": "transform_1", "target": "api_1"},
+            {"id": "e3", "source": "api_1", "target": "delay_1"},
+            {"id": "e4", "source": "delay_1", "target": "output_1"},
+        ],
+        "variables": {},
+    }
+
+
+async def test_api_transform_delay_execution(client, db_session):
+    class _Resp:
+        status = 200
+        content_type = "application/json"
+
+        def json(self):
+            return {"ok": True, "id": "abc123"}
+
+        def text(self):
+            return '{"ok":true}'
+
+    with patch(
+        "app.engine.node_executors.api_request.SafeHttpClient.request",
+        new=AsyncMock(return_value=_Resp()),
+    ):
+        created = await _create_and_publish(
+            client,
+            _api_transform_delay_definition(),
+            name="API Transform Delay WF",
+        )
+        execution = await _queue_execution(
+            client,
+            created["id"],
+            {"ticketId": "T-100", "team": "support"},
+        )
+        await _process_execution(db_session, execution["id"])
+
+    detail = (await client.get(f"/api/v1/executions/{execution['id']}")).json()
+    assert detail["status"] == "completed"
+    assert detail["outputData"]["result"]["status"] == 200
+    assert detail["outputData"]["result"]["body"]["ok"] is True
+
+
+async def test_api_request_failure_path_marks_node_failed(client, db_session):
+    class _FailResp:
+        status = 503
+        content_type = "application/json"
+
+        def json(self):
+            return {"error": "upstream unavailable"}
+
+        def text(self):
+            return '{"error":"upstream unavailable"}'
+
+    with patch(
+        "app.engine.node_executors.api_request.SafeHttpClient.request",
+        new=AsyncMock(return_value=_FailResp()),
+    ):
+        created = await _create_and_publish(
+            client,
+            _api_transform_delay_definition(),
+            name="API Failure WF",
+        )
+        execution = await _queue_execution(
+            client,
+            created["id"],
+            {"ticketId": "T-ERR", "team": "ops"},
+        )
+        await _set_max_retries(db_session, execution["id"], 0)
+        await _process_execution(db_session, execution["id"])
+
+    detail = (await client.get(f"/api/v1/executions/{execution['id']}")).json()
+    assert detail["status"] == "failed"
+    api_node = next(n for n in detail["nodeExecutions"] if n["nodeId"] == "api_1")
+    assert api_node["status"] == "failed"

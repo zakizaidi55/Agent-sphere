@@ -19,6 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.billing.quota import check_static
 from app.core.audit import record_audit_event
 from app.core.authorization import _role_has_permission
 from app.core.config import get_settings
@@ -261,6 +262,7 @@ async def create_invitation(
             detail="An invitation is already pending for this email",
         )
 
+    await check_static(db, organization_id, "members")  # seats = active members + pending invitations
     raw_token, token_hash = generate_invitation_token()
     expires_at = datetime.now(UTC) + timedelta(days=settings.invitation_expire_days)
     invitation = Invitation(
@@ -298,6 +300,32 @@ async def create_invitation(
         ),
         token=raw_token,
     )
+
+
+@invitations_router.post("/reject", status_code=status.HTTP_204_NO_CONTENT)
+async def reject_invitation(
+    payload: InvitationAcceptRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> None:
+    """The invitee declines. Only the user the invitation was issued to can decline it."""
+    invitation = (await db.execute(
+        select(Invitation).where(Invitation.token_hash == hash_opaque_token(payload.token))
+    )).scalar_one_or_none()
+    if invitation is None or invitation.status != InvitationStatus.pending:
+        raise _GENERIC_INVITATION_ERROR
+    user_id = uuid.UUID(current_user.user_id)
+    await db.execute(text("SELECT set_config('app.current_user_id', :u, true)"), {"u": str(user_id)})
+    user = await db.get(User, user_id)
+    if user is None or user.email.lower() != invitation.email.lower():
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This invitation was issued to a different email address")
+    await db.execute(text("SELECT set_config('app.current_tenant_id', :t, true)"), {"t": str(invitation.tenant_id)})
+    invitation.status = InvitationStatus.declined
+    await record_audit_event(db, action="membership.invitation_declined", resource_type="invitation",
+                             resource_id=str(invitation.id), tenant_id=invitation.tenant_id, user_id=user_id,
+                             metadata={"email": invitation.email})
+    await db.commit()
 
 
 @invitations_router.post("/accept", response_model=MembershipRead)
@@ -453,6 +481,8 @@ async def change_member_status(
         await _ensure_not_last_owner(db, organization_id, membership.id)
 
     old_status = membership.status
+    if new_status == MembershipStatus.active and old_status != MembershipStatus.active:
+        await check_static(db, organization_id, "members")  # reactivation takes a seat
     membership.status = new_status
 
     await record_audit_event(

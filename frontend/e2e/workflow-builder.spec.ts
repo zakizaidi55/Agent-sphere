@@ -26,7 +26,7 @@ async function dragNodeOntoCanvas(
   targetY: number,
 ) {
   const source = page
-    .locator('aside')
+    .locator('aside:has(h2:text-is("Nodes")), aside:has(h3:text-is("Nodes"))')
     .first()
     .locator('[draggable="true"]')
     .filter({ hasText: nodeLabel })
@@ -87,7 +87,7 @@ test.describe('workflow builder', () => {
 
     const workflowName = `E2E Workflow ${Date.now()}`
     await page.getByRole('button', { name: 'New workflow' }).click()
-    await page.getByLabel('Name').fill(workflowName)
+    await page.locator('#new-workflow-name').fill(workflowName)
     await page.getByRole('button', { name: 'Create' }).click()
 
     // Editor page loaded for the new (empty) draft.

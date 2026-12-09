@@ -3,7 +3,14 @@ import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentListPage } from '@/pages/AgentListPage'
 
+vi.mock('@/app/usePermissions', () => ({
+  usePermissions: () => ({ can: () => true, isLoading: false, error: null, workspace: undefined }),
+}))
+
 vi.mock('@/features/agents/api', () => ({
+  useDeleteAgent: () => ({ mutate: vi.fn(), isPending: false }),
+  useDuplicateAgent: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateAgent: () => ({ mutate: vi.fn(), isPending: false }),
   useAgents: () => ({
     isLoading: false,
     data: [

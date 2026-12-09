@@ -26,13 +26,20 @@ class WorkflowExecutionState(TypedDict, total=False):
     #: Populated by `output` node(s) as the graph runs; this is what gets
     #: persisted to `WorkflowExecution.output_data` on completion.
     final_output: dict[str, Any]
+    #: Execution attempt number (retry_count); scopes approval requests.
+    attempt: int
     #: Set if a node executor raised; LangGraph execution stops as soon
     #: as an exception propagates, so this is mostly informational.
     error: str | None
 
 
 def new_execution_state(
-    *, input_data: dict[str, Any], execution_id: str, tenant_id: str, user_id: str
+    *,
+    input_data: dict[str, Any],
+    execution_id: str,
+    tenant_id: str,
+    user_id: str,
+    attempt: int = 0,
 ) -> WorkflowExecutionState:
     return WorkflowExecutionState(
         input=input_data,
@@ -43,4 +50,5 @@ def new_execution_state(
         user_id=user_id,
         final_output={},
         error=None,
+        attempt=attempt,
     )

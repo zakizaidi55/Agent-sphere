@@ -77,6 +77,10 @@ async def create_organization(
         {"tenant_id": str(tenant.id)},
     )
 
+    from app.billing.subscriptions import assign_default_subscription
+
+    await assign_default_subscription(db, tenant.id, user_id)
+
     membership = Membership(
         tenant_id=tenant.id,
         user_id=user_id,

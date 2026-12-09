@@ -10,7 +10,13 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
 from app.engine.node_executors.condition import SUPPORTED_OPERATORS
+from app.engine.approval_config import validate_approval_config
 from app.schemas.workflow import WorkflowDefinition, WorkflowNodeDefinition
+from app.services.trigger_config import (
+    TriggerConfigError,
+    validate_schedule_config,
+    validate_webhook_config,
+)
 
 SUPPORTED_SCHEMA_VERSIONS = {1}
 
@@ -31,11 +37,27 @@ SUPPORTED_NODE_TYPES = {
 # Node types with a registered executor in this milestone. Workflows may
 # reference the others for editing purposes, but publishing/executing a
 # workflow that uses one is rejected with a clear error rather than
-# failing confusingly mid-execution. `schedule_trigger`/`webhook_trigger`
-# are editor-placeable now but only take effect once Milestone 10
-# (triggers/automation) wires them to an actual scheduler/webhook
-# receiver; `transform_data`/`delay` similarly await their own executors.
-EXECUTABLE_NODE_TYPES = {"manual_trigger", "ai_agent", "condition", "output"}
+# failing confusingly mid-execution. `transform_data`/`delay` await their
+# own executors.
+#
+# `schedule_trigger` / `webhook_trigger` (Milestone 10) are *trigger
+# declarations*, not execution nodes: they carry the configuration of a
+# schedule/webhook that starts this workflow, are synced into
+# `workflow_triggers` on publish, and are compiled out of the execution
+# graph (the single `manual_trigger` remains the graph's entry node and
+# receives the trigger payload as its input). They must not have edges.
+TRIGGER_DECLARATION_NODE_TYPES = {"schedule_trigger", "webhook_trigger"}
+MAX_TRIGGER_DECLARATIONS_PER_TYPE = 10
+EXECUTABLE_NODE_TYPES = {
+    "manual_trigger",
+    "ai_agent",
+    "api_request",
+    "condition",
+    "transform_data",
+    "delay",
+    "output",
+    "human_approval",  # Milestone 11: pauses via LangGraph interrupt/checkpoint
+} | TRIGGER_DECLARATION_NODE_TYPES
 
 
 @dataclass
@@ -86,11 +108,58 @@ def _required_config_keys(node: WorkflowNodeDefinition, result: ValidationResult
             result.add(
                 "missing_config", "condition node requires 'value' in config", node.id
             )
+    elif node.type == "human_approval":
+        for message in validate_approval_config(config):
+            result.add("invalid_config", f"human_approval: {message}", node.id)
+    elif node.type == "schedule_trigger":
+        try:
+            validate_schedule_config(config)
+        except TriggerConfigError as exc:
+            result.add("invalid_config", f"schedule_trigger: {exc}", node.id)
+    elif node.type == "webhook_trigger":
+        try:
+            validate_webhook_config(config)
+        except TriggerConfigError as exc:
+            result.add("invalid_config", f"webhook_trigger: {exc}", node.id)
     elif node.type == "output":
         if not config.get("output_key"):
             result.add(
                 "missing_config",
                 "output node requires a non-empty 'output_key' in config",
+                node.id,
+            )
+    elif node.type == "api_request":
+        if not config.get("url"):
+            result.add(
+                "missing_config",
+                "api_request node requires non-empty 'url' in config",
+                node.id,
+            )
+        method = str(config.get("method") or "GET").upper()
+        if method not in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}:
+            result.add(
+                "invalid_config",
+                "api_request node 'method' must be one of GET/POST/PUT/PATCH/DELETE/HEAD",
+                node.id,
+            )
+    elif node.type == "transform_data":
+        if not config.get("expression"):
+            result.add(
+                "missing_config",
+                "transform_data node requires non-empty 'expression' in config",
+                node.id,
+            )
+        if str(config.get("mode") or "template") not in {"template", "jsonata"}:
+            result.add(
+                "invalid_config",
+                "transform_data node 'mode' must be 'template' or 'jsonata'",
+                node.id,
+            )
+    elif node.type == "delay":
+        if "durationSeconds" not in config:
+            result.add(
+                "missing_config",
+                "delay node requires 'durationSeconds' in config",
                 node.id,
             )
 
@@ -144,6 +213,25 @@ def validate_workflow_definition(
     # --- required node config ---
     for n in node_by_id.values():
         _required_config_keys(n, result)
+
+    # --- trigger declarations are not part of the execution graph ---
+    for n in node_by_id.values():
+        if n.type in TRIGGER_DECLARATION_NODE_TYPES and any(
+            e.source == n.id or e.target == n.id for e in definition.edges
+        ):
+            result.add(
+                "trigger_node_connected",
+                f"{n.type} nodes configure how the workflow starts and cannot be "
+                "connected to other nodes",
+                n.id,
+            )
+    for node_type in sorted(TRIGGER_DECLARATION_NODE_TYPES):
+        count = sum(1 for n in node_by_id.values() if n.type == node_type)
+        if count > MAX_TRIGGER_DECLARATIONS_PER_TYPE:
+            result.add(
+                "too_many_triggers",
+                f"At most {MAX_TRIGGER_DECLARATIONS_PER_TYPE} {node_type} nodes are allowed",
+            )
 
     # --- edges: valid endpoints, no self loops, no duplicates ---
     seen_edges: set[tuple[str, str, str | None]] = set()
@@ -250,7 +338,10 @@ def validate_workflow_definition(
                     reachable.add(target)
                     queue.append(target)
 
-        for node_id in sorted(node_ids - reachable):
+        declarations = {
+            n.id for n in node_by_id.values() if n.type in TRIGGER_DECLARATION_NODE_TYPES
+        }
+        for node_id in sorted(node_ids - reachable - declarations):
             result.add(
                 "unreachable_node", f"Node '{node_id}' is not reachable from the trigger", node_id
             )

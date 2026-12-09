@@ -6,7 +6,7 @@ import { Select } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { useWorkflowEditorStore } from '@/features/workflows/editor-store'
-import { useAgents } from '@/features/agents/api'
+import { useAgent, useAgents } from '@/features/agents/api'
 import { CONDITION_OPERATORS, NODE_TYPE_METADATA } from '@/types/workflow'
 import type {
   AIAgentConfig,
@@ -23,7 +23,14 @@ import type {
   TransformMode,
   WebhookTriggerConfig,
 } from '@/types/workflow'
+import {
+  ScheduleConfigFields,
+  WebhookConfigFields,
+} from '@/features/automation/ConfigFields'
+import { useTriggers } from '@/features/automation/api'
+import { absoluteWebhookUrl } from '@/features/automation/TriggerBadges'
 import { Trash2, X } from 'lucide-react'
+import { Link, useParams } from 'react-router-dom'
 
 function Field({
   label,
@@ -66,6 +73,14 @@ function AIAgentFields({
   onChange: (config: AIAgentConfig) => void
 }) {
   const { data: agents } = useAgents()
+  const { data: agentDetail } = useAgent(config.agent_id || undefined)
+  const agentTools = agentDetail?.draft?.tools ?? []
+  const toolNames = Array.isArray(config.tools) ? config.tools : []
+  const model = config.model ?? ''
+  const systemPrompt = config.system_prompt ?? ''
+  const userPrompt = config.user_prompt ?? ''
+  const temperature = Number.isFinite(config.temperature) ? config.temperature : 0.2
+  const maxTokens = Number.isFinite(config.maxTokens) ? config.maxTokens : 1024
 
   return (
     <>
@@ -87,6 +102,28 @@ function AIAgentFields({
           ))}
         </Select>
       </Field>
+      {config.agent_id && (
+        <div className="rounded-md border p-2 text-xs" data-testid="agent-tools-summary">
+          <p className="mb-1 font-medium">Tools this agent may use</p>
+          {agentTools.length === 0 ? (
+            <p className="text-muted-foreground">None. The agent cannot call tools.</p>
+          ) : (
+            <ul className="space-y-0.5">
+              {agentTools.map((t) => (
+                <li key={t.id}>
+                  <span className="font-mono">{t.tool_key}</span>{' '}
+                  <span className="text-muted-foreground">
+                    ({Array.isArray(t.permissions) && t.permissions.includes('write') ? 'read + write' : 'read only'})
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-1 text-muted-foreground">
+            Tools are configured on the agent and re-checked by the backend on every call.
+          </p>
+        </div>
+      )}
       <Field label="Agent version (optional)">
         <Input
           type="number"
@@ -105,15 +142,15 @@ function AIAgentFields({
       </Field>
       <Field label="Model">
         <Input
-          value={config.model}
+          value={model}
           onChange={(e) => onChange({ ...config, model: e.target.value })}
-          placeholder="gpt-4o-mini"
+          placeholder="llama3.2:1b"
         />
       </Field>
       <Field label="System prompt">
         <Textarea
           rows={4}
-          value={config.system_prompt}
+          value={systemPrompt}
           onChange={(e) =>
             onChange({ ...config, system_prompt: e.target.value })
           }
@@ -123,7 +160,7 @@ function AIAgentFields({
       <Field label="User prompt">
         <Textarea
           rows={4}
-          value={config.user_prompt}
+          value={userPrompt}
           onChange={(e) => onChange({ ...config, user_prompt: e.target.value })}
           placeholder="Research {{ input.topic }}"
         />
@@ -135,7 +172,7 @@ function AIAgentFields({
             step={0.1}
             min={0}
             max={2}
-            value={config.temperature}
+            value={temperature}
             onChange={(e) =>
               onChange({ ...config, temperature: Number(e.target.value) })
             }
@@ -145,7 +182,7 @@ function AIAgentFields({
           <Input
             type="number"
             min={1}
-            value={config.maxTokens}
+            value={maxTokens}
             onChange={(e) =>
               onChange({ ...config, maxTokens: Number(e.target.value) })
             }
@@ -154,7 +191,7 @@ function AIAgentFields({
       </div>
       <Field label="Tools (comma separated)">
         <Input
-          value={config.tools.join(', ')}
+          value={toolNames.join(', ')}
           onChange={(e) =>
             onChange({
               ...config,
@@ -270,6 +307,13 @@ function ConditionFields({
   )
 }
 
+function splitList(text: string): string[] {
+  return text
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean)
+}
+
 function HumanApprovalFields({
   config,
   onChange,
@@ -279,44 +323,88 @@ function HumanApprovalFields({
 }) {
   return (
     <>
-      <Field label="Approver roles (comma separated)">
+      <p className="text-xs text-muted-foreground">
+        The workflow pauses here until the required approvers decide. Connect the{' '}
+        <b>Approved</b> and <b>Rejected</b> outputs; an expired request follows Rejected
+        (or fails the run).
+      </p>
+      <Field label="Request title">
         <Input
-          value={config.approverRoles.join(', ')}
-          onChange={(e) =>
-            onChange({
-              ...config,
-              approverRoles: e.target.value
-                .split(',')
-                .map((t) => t.trim())
-                .filter(Boolean),
-            })
-          }
-          placeholder="admin, manager"
+          value={config.title ?? ''}
+          onChange={(e) => onChange({ ...config, title: e.target.value })}
+          placeholder="Approve refund for {{ input.customer }}"
         />
       </Field>
-      <Field label="Instructions">
+      <Field label="Instructions for approvers">
         <Textarea
           rows={3}
           value={config.instructions}
-          onChange={(e) =>
-            onChange({ ...config, instructions: e.target.value })
-          }
+          onChange={(e) => onChange({ ...config, instructions: e.target.value })}
         />
       </Field>
-      <Field label="Timeout (hours)">
+      <Field label="Data shown to approvers (comma separated paths)">
+        <Input
+          value={(config.contextFields ?? []).join(', ')}
+          onChange={(e) => onChange({ ...config, contextFields: splitList(e.target.value) })}
+          placeholder="input.amount, node_outputs.agent_1.response"
+        />
+      </Field>
+      <Field label="Approver roles (comma separated)">
+        <Input
+          value={config.approverRoles.join(', ')}
+          onChange={(e) => onChange({ ...config, approverRoles: splitList(e.target.value) })}
+          placeholder="admin, manager"
+        />
+      </Field>
+      <Field label="Approver user ids (comma separated, optional)">
+        <Input
+          value={(config.assigneeUserIds ?? []).join(', ')}
+          onChange={(e) => onChange({ ...config, assigneeUserIds: splitList(e.target.value) })}
+          placeholder="Leave empty to use roles only"
+        />
+      </Field>
+      <Field label="Required approvals">
         <Input
           type="number"
           min={1}
+          max={10}
+          value={config.requiredApprovals ?? 1}
+          onChange={(e) =>
+            onChange({ ...config, requiredApprovals: Math.max(1, Number(e.target.value) || 1) })
+          }
+        />
+      </Field>
+      <Field label="Self-approval">
+        <Select
+          value={config.allowSelfApproval === false ? 'false' : 'true'}
+          onChange={(e) => onChange({ ...config, allowSelfApproval: e.target.value === 'true' })}
+        >
+          <option value="true">Requester may approve</option>
+          <option value="false">Requester may not approve</option>
+        </Select>
+      </Field>
+      <Field label="Timeout (hours, optional)">
+        <Input
+          type="number"
+          min={0}
+          step="any"
           value={config.timeoutHours ?? ''}
           onChange={(e) =>
             onChange({
               ...config,
-              timeoutHours: e.target.value
-                ? Number(e.target.value)
-                : undefined,
+              timeoutHours: e.target.value ? Number(e.target.value) : undefined,
             })
           }
         />
+      </Field>
+      <Field label="When the request expires">
+        <Select
+          value={config.onExpire ?? 'reject'}
+          onChange={(e) => onChange({ ...config, onExpire: e.target.value as 'reject' | 'fail' })}
+        >
+          <option value="reject">Continue along the Rejected path</option>
+          <option value="fail">Fail the execution</option>
+        </Select>
       </Field>
     </>
   )
@@ -365,6 +453,7 @@ function OutputFields({
   )
 }
 
+
 function ScheduleTriggerFields({
   config,
   onChange,
@@ -374,56 +463,51 @@ function ScheduleTriggerFields({
 }) {
   return (
     <>
-      <Field label="Cron expression">
-        <Input
-          value={config.cronExpression}
-          onChange={(e) => onChange({ ...config, cronExpression: e.target.value })}
-          placeholder="0 9 * * MON"
-        />
-      </Field>
-      <Field label="Timezone">
-        <Input
-          value={config.timezone}
-          onChange={(e) => onChange({ ...config, timezone: e.target.value })}
-          placeholder="UTC"
-        />
-      </Field>
-      <Field label="Enabled">
-        <Select
-          value={config.enabled ? 'true' : 'false'}
-          onChange={(e) => onChange({ ...config, enabled: e.target.value === 'true' })}
-        >
-          <option value="true">Enabled</option>
-          <option value="false">Disabled</option>
-        </Select>
-      </Field>
+      <p className="text-xs text-muted-foreground">
+        Trigger nodes declare how the workflow starts. They are not connected to
+        other nodes and take effect when the workflow is published; manage the
+        resulting schedule under Automation.
+      </p>
+      <ScheduleConfigFields config={config} onChange={onChange} />
     </>
   )
 }
 
 function WebhookTriggerFields({
+  nodeId,
   config,
   onChange,
 }: {
+  nodeId: string
   config: WebhookTriggerConfig
   onChange: (config: WebhookTriggerConfig) => void
 }) {
+  const { workflowId } = useParams<{ workflowId: string }>()
+  const { data: triggers } = useTriggers({ workflowId, type: 'webhook' })
+  const published = triggers?.find((t) => t.nodeId === nodeId)
   return (
     <>
-      <Field label="Webhook path">
-        <Input value={config.webhookPath ?? '(assigned on publish)'} readOnly disabled />
-      </Field>
-      <Field label="Require signature">
-        <Select
-          value={config.requireSignature ? 'true' : 'false'}
-          onChange={(e) =>
-            onChange({ ...config, requireSignature: e.target.value === 'true' })
+      <p className="text-xs text-muted-foreground">
+        The endpoint and secret are generated when the workflow is published.
+        Secrets are shown once, from the Automation page.
+      </p>
+      <Field label="Webhook endpoint">
+        <Input
+          readOnly
+          disabled
+          value={
+            published?.webhook
+              ? absoluteWebhookUrl(published.webhook.path)
+              : '(assigned on publish)'
           }
-        >
-          <option value="true">Required</option>
-          <option value="false">Not required</option>
-        </Select>
+        />
+        {published && (
+          <Link to={`/automation/${published.id}`} className="text-xs underline">
+            Manage endpoint, secret and deliveries
+          </Link>
+        )}
       </Field>
+      <WebhookConfigFields config={config} onChange={onChange} />
     </>
   )
 }
@@ -549,6 +633,7 @@ export function ConfigPanel() {
           )}
           {selectedNode.data.nodeType === 'webhook_trigger' && (
             <WebhookTriggerFields
+              nodeId={selectedNode.id}
               config={selectedNode.data.config as WebhookTriggerConfig}
               onChange={(c) => updateNodeConfig(selectedNode.id, c)}
             />

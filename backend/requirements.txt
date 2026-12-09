@@ -30,3 +30,13 @@ argon2-cffi
 httpx
 python-multipart
 greenlet
+
+# Triggers & automation (Milestone 10)
+croniter
+jsonschema
+cryptography
+tzdata
+
+# Knowledge base & RAG (Milestone 13)
+pypdf
+python-docx

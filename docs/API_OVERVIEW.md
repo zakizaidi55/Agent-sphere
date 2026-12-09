@@ -51,6 +51,55 @@ This document summarizes public backend endpoints implemented through Milestone 
 - `POST /api/v1/executions/{execution_id}/cancel`
 - `POST /api/v1/executions/{execution_id}/retry`
 
+## Triggers and Automation (Milestone 10)
+
+See [triggers-and-automation.md](triggers-and-automation.md).
+
+- `GET|POST /api/v1/triggers`, `GET|PATCH|DELETE /api/v1/triggers/{id}`
+- `POST /api/v1/triggers/{id}/{enable|disable|pause|resume}`
+- `POST /api/v1/triggers/{id}/rotate-secret`
+- `GET /api/v1/triggers/{id}/runs`, `GET /api/v1/triggers/{id}/deliveries`
+- `POST /api/v1/triggers/schedule-preview`, `GET /api/v1/triggers/event-types`
+- `ANY /api/v1/hooks/{public_id}` (public; secret/signature authenticated)
+
+## Human Approval (Milestone 11)
+
+See [human-approval.md](human-approval.md).
+
+- `GET /api/v1/approvals` (scopes `inbox|assigned|group|history|all`), `GET /api/v1/approvals/{id}`
+- `POST /api/v1/approvals/{id}/approve|reject|cancel`, `POST /api/v1/approvals/{id}/comments`
+- `GET /api/v1/notifications`, `POST /api/v1/notifications/{id}/read`, `POST /api/v1/notifications/read-all`
+
+## Frontend support endpoints (Milestone 15)
+`GET /workspace` now also returns `permissions` (the caller's role permissions, display-only) and `user`. `POST /workflows/{id}/archive|unarchive` (requires `workflow:update`;
+archived workflows cannot be executed). Deleting a workflow that already has executions now succeeds (204).
+
+## Workspace, Usage and Plans (Milestone 14)
+Details: `docs/workspace-usage.md`. Quota rejections are **402** `{code: quota_exceeded|plan_feature_unavailable, resource, current, limit, requested, suggestedAction}`; inactive workspaces **423** `workspace_inactive`.
+- Workspace: `GET|PATCH /workspace`, `POST /workspace/deactivate|reactivate`, `DELETE /workspace` (soft archive), `POST /workspace/transfer-ownership`,
+  `GET /workspace/invitations`, `DELETE /workspace/invitations/{id}`, `POST /workspace/invitations/{id}/extend`, `POST /invitations/reject`,
+  `GET /workspace/audit-logs`, `GET /workspace/members/{id}/activity`. Members/roles/suspension/removal: existing `/organizations/{id}/members…`.
+- Usage (`usage:read`): `GET /usage/summary`, `/usage/series?period=day|month`, `/usage/events`, `/usage/reservations`.
+- Plans: `GET /plans`, `GET /subscription`, `PUT /subscription` (owner; self-service only while enabled).
+- Platform admin (`platform:manage_plans`): `PUT /admin/plans/{key}`, `PUT /admin/workspaces/{id}/subscription`, `PUT /admin/workspaces/{id}/limit-overrides`, `GET /admin/workspaces/{id}/usage`.
+
+## Knowledge Bases (Milestone 13)
+Details: `docs/knowledge-base-rag.md`. Permissions `knowledge:read|write|delete`.
+- `GET /knowledge-bases/config` (embedding setup, limits, formats); `POST|GET /knowledge-bases`; `GET|PATCH|DELETE /knowledge-bases/{id}`.
+- `POST|GET /knowledge-bases/{id}/documents` (multipart upload, async processing); `GET|DELETE /…/documents/{doc}`;
+  `POST /…/documents/{doc}/reprocess`; `GET /…/documents/{doc}/chunks`; `POST /knowledge-bases/{id}/search`.
+- Agent versions: `knowledge_bases: [{knowledge_base_id, retrieval_configuration}]`; agent output gains `citations`,
+  `unverifiedCitations`, `retrievedSources`, `grounded`, `knowledgeSearched`.
+
+## Tools and Integrations (Milestone 12)
+Details: `docs/tools-and-integrations.md`.
+- `GET /tools`, `GET /tools/{key}` — tool catalog (`tool:read`); `POST /tools/{key}/test` (`tool:manage`).
+- `GET /tool-executions`, `GET /tool-executions/{id}` — sanitised history (`tool:read`).
+- `GET /integrations/providers`, `GET /integrations`, `GET /integrations/{id}` (`integration:read`).
+- `POST /integrations`, `POST /integrations/{id}/rotate`, `POST /integrations/{id}/test`,
+  `DELETE /integrations/{id}`, `POST /integrations/oauth/start|callback` (`integration:manage`). Secrets are never returned.
+- Agent versions now take `tools: [{tool_key, permissions: ["read"|"write"], configuration}]` (replaces the unused `tool_id`).
+
 ## AI Agent Management (Milestone 7)
 
 - `POST /api/v1/agents`

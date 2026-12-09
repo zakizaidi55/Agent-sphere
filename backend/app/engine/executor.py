@@ -7,21 +7,28 @@ workers. This module now provides:
         - safe state transition helpers
 """
 
+import logging
 import uuid
 import asyncio
 from datetime import UTC, datetime
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from langgraph.types import Command
+
+from app.engine.checkpointer import PostgresCheckpointSaver, delete_checkpoints
 from app.engine.compiler import compile_workflow
 from app.engine import node_executors as _node_executors  # noqa: F401  (registers executors)
 from app.engine.node_executors.base import NodeExecutionError
 from app.engine.state import new_execution_state
-from app.engine.validation import validate_workflow_definition
+from app.engine.validation import (
+    TRIGGER_DECLARATION_NODE_TYPES,
+    validate_workflow_definition,
+)
 from app.models.workflow import (
     ExecutionStatus,
     NodeExecution,
@@ -36,6 +43,20 @@ from app.services.execution_monitoring import (
     build_execution_event_payload,
     record_execution_event,
 )
+
+
+async def _restore_tenant_context(db: AsyncSession, tenant_id: uuid.UUID) -> None:
+    """`set_config(..., is_local=true)` is cleared by `commit()`. Under the
+    RLS-enforced app role the committed row is invisible again until the
+    tenant context is re-applied, so every read-after-commit (refresh, event
+    inserts) must restore it first."""
+    await db.execute(
+        text("SELECT set_config('app.current_tenant_id', :t, true)"),
+        {"t": str(tenant_id)},
+    )
+
+
+LOGGER = logging.getLogger("agentsphere.engine")
 
 
 class ExecutionError(Exception):
@@ -95,6 +116,12 @@ def _assert_transition(current: ExecutionStatus, new: ExecutionStatus) -> None:
             ExecutionStatus.failed,
             ExecutionStatus.cancelled,
             ExecutionStatus.retrying,
+            ExecutionStatus.waiting_approval,
+        },
+        ExecutionStatus.waiting_approval: {
+            ExecutionStatus.queued,  # decision recorded -> resume
+            ExecutionStatus.cancelled,
+            ExecutionStatus.failed,
         },
         ExecutionStatus.completed: set(),
         ExecutionStatus.failed: set(),
@@ -151,13 +178,15 @@ async def create_queued_execution(
     db: AsyncSession,
     *,
     tenant_id: uuid.UUID,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None,
     workflow_id: uuid.UUID,
     input_data: dict[str, Any],
     max_input_bytes: int,
     max_retries: int,
     timeout_seconds: int,
     idempotency_key: str | None = None,
+    metadata: dict[str, Any] | None = None,
+    commit: bool = True,
 ) -> WorkflowExecution:
     import json
 
@@ -185,7 +214,15 @@ async def create_queued_execution(
         if existing is not None:
             return existing
 
+    # Plan quota: reserve one workflow execution *before* anything is added to the session, so a
+    # rejection leaves no half-created row behind. Counted (committed) when a worker starts it.
+    new_id = uuid.uuid4()
+    from app.billing import quota
+
+    await quota.reserve(db, tenant_id, "workflow_executions", 1, key=f"wfexec:{new_id}", resource_id=str(new_id))
+
     execution = WorkflowExecution(
+        id=new_id,
         tenant_id=tenant_id,
         workflow_id=workflow_id,
         workflow_version_id=version.id,
@@ -197,14 +234,16 @@ async def create_queued_execution(
         timeout_seconds=timeout_seconds,
         queue_job_id=_to_worker_id(uuid.uuid4()),
         idempotency_key=idempotency_key,
-        metadata_json={},
+        metadata_json=dict(metadata or {}),
     )
     db.add(execution)
     await db.flush()
     execution.queue_job_id = _to_worker_id(execution.id)
     await db.flush()
-    await db.commit()
-    await db.refresh(execution)
+    if commit:
+        await db.commit()
+        await _restore_tenant_context(db, execution.tenant_id)
+        await db.refresh(execution)
     return execution
 
 
@@ -217,7 +256,13 @@ async def create_retry_execution(
     if source_execution.status not in {ExecutionStatus.failed, ExecutionStatus.cancelled}:
         raise ExecutionError("Execution is not eligible for retry", status_code=409)
 
+    from app.billing import quota
+
+    new_id = uuid.uuid4()
+    await quota.reserve(db, source_execution.tenant_id, "workflow_executions", 1, key=f"wfexec:{new_id}",
+                        resource_id=str(new_id))
     retry_execution = WorkflowExecution(
+        id=new_id,
         tenant_id=source_execution.tenant_id,
         workflow_id=source_execution.workflow_id,
         workflow_version_id=source_execution.workflow_version_id,
@@ -238,6 +283,7 @@ async def create_retry_execution(
     retry_execution.queue_job_id = _to_worker_id(retry_execution.id)
     await db.flush()
     await db.commit()
+    await _restore_tenant_context(db, retry_execution.tenant_id)
     await db.refresh(retry_execution)
     return retry_execution
 
@@ -294,6 +340,9 @@ async def run_execution_attempt(
         ExecutionStatus.completed,
         ExecutionStatus.failed,
         ExecutionStatus.cancelled,
+        # A duplicate/late job for an execution that is already paused is a
+        # no-op: only an approval decision (-> queued) can move it forward.
+        ExecutionStatus.waiting_approval,
     }:
         return execution
 
@@ -309,8 +358,12 @@ async def run_execution_attempt(
             message="Execution cancelled before start",
         )
         await db.commit()
+        await _restore_tenant_context(db, execution.tenant_id)
         await db.refresh(execution)
         return execution
+
+    resume_request = (execution.metadata_json or {}).get("resume")
+    is_resume = bool(resume_request)
 
     _assert_transition(execution.status, ExecutionStatus.running)
     execution.status = ExecutionStatus.running
@@ -321,16 +374,18 @@ async def run_execution_attempt(
         execution.started_at = datetime.now(UTC)
     execution.last_heartbeat_at = datetime.now(UTC)
     await _record_event(
-        "execution_started",
+        "execution_resumed" if is_resume else "execution_started",
         status_value=execution.status.value,
-        message="Worker started execution",
+        message="Worker resumed execution after approval" if is_resume else "Worker started execution",
     )
 
-    # Retry attempts re-run the graph from scratch for this execution id,
-    # so stale node rows from prior attempts must be cleared first.
-    await db.execute(
-        delete(NodeExecution).where(NodeExecution.execution_id == execution.id)
-    )
+    # Fresh attempts re-run the graph from scratch for this execution id, so
+    # stale node rows from prior attempts must be cleared first. A *resume*
+    # continues from the persisted checkpoint and must keep them.
+    if not is_resume:
+        await db.execute(
+            delete(NodeExecution).where(NodeExecution.execution_id == execution.id)
+        )
     await db.flush()
 
     definition = WorkflowDefinition.model_validate(execution.workflow_version.definition)
@@ -343,15 +398,56 @@ async def run_execution_attempt(
             + "; ".join(e.message for e in validation.errors)
         )
         await db.commit()
+        await _restore_tenant_context(db, execution.tenant_id)
         await db.refresh(execution)
         return execution
 
+    # Only workflows with an approval node get a (persistent) checkpointer;
+    # every other workflow runs exactly as before.
+    # Managed agent nodes may pause for a tool-call approval, so they get one too.
+    has_approval = any(
+        n.type == "human_approval" or (n.type == "ai_agent" and (n.config or {}).get("agent_id"))
+        for n in definition.nodes
+    )
+    saver: PostgresCheckpointSaver | None = None
+    if has_approval:
+        saver = PostgresCheckpointSaver(db, tenant_id, execution.id)
+        if is_resume:
+            await saver.load()
+        else:
+            await delete_checkpoints(db, execution.id)
+            from app.services.approval_service import cancel_stale_approvals
+
+            await cancel_stale_approvals(db, execution)
+        await db.flush()
+
     node_execution_rows: dict[str, NodeExecution] = {}
+    if is_resume:
+        existing_rows = await db.execute(
+            select(NodeExecution).where(NodeExecution.execution_id == execution.id)
+        )
+        node_execution_rows = {r.node_id: r for r in existing_rows.scalars()}
 
     async def on_node_start(node_id: str, node_type: str, input_snapshot: dict) -> None:
         await db.refresh(execution, attribute_names=["cancel_requested_at"])
         if execution.cancel_requested_at is not None:
             raise ExecutionCancelledError("Execution cancelled")
+
+        if node_id in node_execution_rows:
+            # Re-entry of a paused node on resume: reuse its row (the
+            # (execution, node) pair is unique) instead of creating a new one.
+            row = node_execution_rows[node_id]
+            row.status = NodeExecutionStatus.running
+            row.started_at = datetime.now(UTC)
+            execution.last_heartbeat_at = datetime.now(UTC)
+            await _record_event(
+                "node_resumed",
+                status_value=execution.status.value,
+                node_id=node_id,
+                node_type=node_type,
+                message=f"Node {node_id} resumed",
+            )
+            return
 
         row = NodeExecution(
             tenant_id=tenant_id,
@@ -401,6 +497,18 @@ async def run_execution_attempt(
         )
         await db.flush()
 
+    async def on_node_wait(node_id: str) -> None:
+        row = node_execution_rows[node_id]
+        row.status = NodeExecutionStatus.waiting
+        await _record_event(
+            "node_waiting",
+            status_value=ExecutionStatus.waiting_approval.value,
+            node_id=node_id,
+            node_type=row.node_type,
+            message=f"Node {node_id} is waiting for approval",
+        )
+        await db.flush()
+
     compiled = compile_workflow(
         definition,
         tenant_id=str(tenant_id),
@@ -408,6 +516,8 @@ async def run_execution_attempt(
         db_session=db,
         on_node_start=on_node_start,
         on_node_complete=on_node_complete,
+        on_node_wait=on_node_wait,
+        checkpointer=saver,
     )
 
     initial_state = new_execution_state(
@@ -415,14 +525,51 @@ async def run_execution_attempt(
         execution_id=str(execution.id),
         tenant_id=str(tenant_id),
         user_id=str(execution.created_by) if execution.created_by else "",
+        attempt=execution.retry_count,
     )
 
     timeout_seconds = execution.timeout_seconds or 120
+    paused = False
+    graph_config = {"configurable": {"thread_id": str(execution.id)}}
 
     try:
-        final_state = await asyncio.wait_for(
-            compiled.ainvoke(initial_state), timeout=timeout_seconds
-        )
+        if is_resume:
+            snapshot = await compiled.aget_state(graph_config)
+            waiting = any(t.interrupts for t in snapshot.tasks)
+            if waiting:
+                graph_input: Any = Command(resume=resume_request["value"])
+            elif snapshot.next:
+                graph_input = None  # crash mid-resume: continue from last checkpoint
+            else:
+                graph_input = None
+        else:
+            graph_input = initial_state
+        if has_approval:
+            # durability="sync": checkpoint writes finish before the next node
+            # runs, so they never overlap node use of the shared DB session.
+            final_state = await asyncio.wait_for(
+                compiled.ainvoke(graph_input, graph_config, durability="sync"), timeout=timeout_seconds
+            )
+            snapshot = await compiled.aget_state(graph_config)
+            paused = any(t.interrupts for t in snapshot.tasks)
+            if not paused and graph_input is None and not final_state:
+                final_state = snapshot.values
+        else:
+            final_state = await asyncio.wait_for(
+                compiled.ainvoke(initial_state), timeout=timeout_seconds
+            )
+        if paused:
+            _assert_transition(execution.status, ExecutionStatus.waiting_approval)
+            execution.status = ExecutionStatus.waiting_approval
+            execution.metadata_json = {
+                k: v for k, v in (execution.metadata_json or {}).items() if k != "resume"
+            }
+            await _record_event(
+                "execution_waiting_approval",
+                status_value=execution.status.value,
+                message="Execution paused: waiting for human approval",
+            )
+            return execution  # committed by the `finally` below
         _assert_transition(execution.status, ExecutionStatus.completed)
         execution.status = ExecutionStatus.completed
         execution.output_data = _to_json_safe(final_state.get("final_output", {}))
@@ -474,6 +621,7 @@ async def run_execution_attempt(
             payload={"failure_kind": "node_error"},
         )
     except Exception as exc:  # pragma: no cover - defensive
+        LOGGER.exception("unexpected error running execution %s", execution.id)
         _assert_transition(execution.status, ExecutionStatus.failed)
         execution.status = ExecutionStatus.failed
         execution.error_message = f"Unexpected execution error: {exc}"
@@ -488,25 +636,52 @@ async def run_execution_attempt(
             payload={"failure_kind": "unexpected_error"},
         )
     finally:
-        execution.completed_at = datetime.now(UTC)
-        execution.last_heartbeat_at = datetime.now(UTC)
+        if paused:
+            # Outside the `except` clauses on purpose: a failure while
+            # committing a pause must surface, never be recorded as a
+            # (bogus) node failure of a run that did pause correctly.
+            await _finish_paused(db, execution)
+        else:
+            execution.completed_at = datetime.now(UTC)
+            execution.last_heartbeat_at = datetime.now(UTC)
+            execution.metadata_json = {
+                k: v for k, v in (execution.metadata_json or {}).items() if k != "resume"
+            }
+            if saver is not None and execution.status in (
+                ExecutionStatus.completed,
+                ExecutionStatus.failed,
+                ExecutionStatus.cancelled,
+            ):
+                await delete_checkpoints(db, execution.id)
 
-        for node in definition.nodes:
-            if node.id not in node_execution_rows:
-                db.add(
-                    NodeExecution(
-                        tenant_id=tenant_id,
-                        execution_id=execution.id,
-                        node_id=node.id,
-                        node_type=node.type,
-                        status=NodeExecutionStatus.skipped,
+            for node in definition.nodes:
+                if node.type in TRIGGER_DECLARATION_NODE_TYPES:
+                    continue
+                if node.id not in node_execution_rows:
+                    db.add(
+                        NodeExecution(
+                            tenant_id=tenant_id,
+                            execution_id=execution.id,
+                            node_id=node.id,
+                            node_type=node.type,
+                            status=NodeExecutionStatus.skipped,
+                        )
                     )
-                )
 
-        await db.flush()
-        await db.refresh(execution, attribute_names=["node_executions"])
-        await db.commit()
+            await db.flush()
+            await db.refresh(execution, attribute_names=["node_executions"])
+            await db.commit()
 
+    return execution
+
+
+async def _finish_paused(db: AsyncSession, execution: WorkflowExecution) -> WorkflowExecution:
+    """Commit a paused attempt: checkpoint, approval request, node row and
+    `waiting_approval` status land together; the transaction then ends, so
+    nothing is held open while waiting for a human."""
+    await db.flush()
+    await db.refresh(execution, attribute_names=["node_executions"])
+    await db.commit()
     return execution
 
 

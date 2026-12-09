@@ -20,6 +20,7 @@ import { useWorkflowEditorStore } from '@/features/workflows/editor-store'
 import { useRunHighlightStore } from '@/features/workflows/run-highlight-store'
 import { cn } from '@/lib/utils'
 import type { NodeExecutionStatus } from '@/types/execution'
+import { Link } from 'react-router-dom'
 import { Loader2, Play, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
@@ -38,6 +39,7 @@ const NODE_STATUS_VARIANT: Record<
   completed: 'success',
   failed: 'destructive',
   skipped: 'secondary',
+  waiting: 'warning',
 }
 
 export function RunWorkflowDialog({
@@ -203,7 +205,10 @@ export function RunWorkflowDialog({
   // floating panel instead of a modal, so the canvas (and the node/edge
   // highlight animation) stays fully visible and interactive.
   const isRunning = execution
-    ? execution.status === 'queued' || execution.status === 'running' || execution.status === 'retrying'
+    ? execution.status === 'queued' ||
+      execution.status === 'running' ||
+      execution.status === 'retrying' ||
+      execution.status === 'waiting_approval'
     : true
 
   return (
@@ -244,6 +249,15 @@ export function RunWorkflowDialog({
               {execution.status}
             </Badge>
           </div>
+
+          {execution.status === 'waiting_approval' && (
+            <p className="rounded-md border border-pink-300 bg-pink-50 p-2 text-xs text-pink-900">
+              Paused: waiting for a human approval.{' '}
+              <Link to="/approvals" className="underline">
+                Open the approval inbox
+              </Link>
+            </p>
+          )}
 
           <div className="text-xs text-muted-foreground">
             Execution ID: <span className="font-mono">{execution.id}</span>

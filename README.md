@@ -7,7 +7,47 @@ FastAPI, and LangGraph.
 See [docs/architecture.md](docs/architecture.md) for the full system design
 and milestone plan.
 
-## Status: Milestone 9 — Execution monitoring and observability
+## Status: Milestone 15 — Complete frontend experience
+
+**Milestone 15** (done, local): a consistent SaaS application shell (permission-aware sidebar, breadcrumbs, workspace switcher,
+notifications, account menu, mobile drawer), real login/registration/onboarding with session refresh and route protection, a dashboard
+built from live backend data, toasts/skeletons/empty states everywhere, and complete agent, workflow, execution and workspace-admin
+management — see [docs/frontend.md](docs/frontend.md). Production deployment remains **pending**.
+
+**Milestone 14** (done, local): workspaces, plans and usage/quota enforcement (below).
+
+**Milestone 14** (done, local): workspace settings/lifecycle/ownership transfer on top of the existing organizations and memberships,
+configurable plans (Free/Starter/Professional/Enterprise) and subscriptions, an idempotent usage ledger with daily/monthly rollups,
+centralised concurrency-safe quota enforcement (reservations, leases, worker slots), audit logging and a Workspace/Usage/Plans UI —
+see [docs/workspace-usage.md](docs/workspace-usage.md). **No payment processing exists** (no fake billing). Production deployment remains **pending**.
+
+**Milestone 13** (done, local): knowledge bases & RAG (see below).
+
+**Milestone 13** (done, local): organization knowledge bases with PDF/DOCX/TXT/Markdown/CSV ingestion in the ARQ
+worker, configurable chunking, pluggable embeddings (OpenAI-compatible: OpenAI or local Ollama), pgvector storage with
+an HNSW index, tenant-isolated retrieval (isolation inside the SQL), agent assignment, grounded answers with verified
+citations, and a management UI — see [docs/knowledge-base-rag.md](docs/knowledge-base-rag.md). The local Postgres image
+now includes pgvector (`infra/postgres/Containerfile`). Production deployment remains **pending**.
+
+**Milestone 12** (implemented locally; live provider verification outstanding): tools & integrations.
+
+**Milestone 12** (done, local): a central tool registry (HTTP/REST, GitHub, Slack, email/SMTP, Google Drive, web
+search), encrypted integration connections (API key / OAuth, rotation, revocation), an LLM tool-calling loop
+wired into agent execution (arguments validated, permissions re-checked server-side, SSRF-safe egress, tool
+execution history, configurable human approval bound to the exact arguments), and a Tools & integrations UI —
+see [docs/tools-and-integrations.md](docs/tools-and-integrations.md), including **which integrations were
+exercised live and which still need your credentials**. Production deployment remains **pending**.
+
+
+**Milestone 11** (done, local): Human Approval nodes pause a workflow at a persisted LangGraph checkpoint
+(PostgreSQL, tenant RLS), create approval requests with assignment/RBAC, multi-approver and expiry, resume the
+same execution on decision, plus an approval inbox UI, in-app notifications and audit history — see
+[docs/human-approval.md](docs/human-approval.md). Production deployment remains **pending**.
+
+**Milestone 10** (done, local): schedule (one-time / interval / cron, timezone + DST aware),
+webhook (HMAC-signed, replay-protected, rate-limited) and internal-event triggers that start published
+workflows through the existing queue, an Automation UI, and trigger nodes in the builder — see
+[docs/triggers-and-automation.md](docs/triggers-and-automation.md). Production deployment remains **pending**.
 
 **Milestone 1** (done): drag-and-drop workflow editor, 6 node types,
 versioned workflow JSON format, workflow CRUD + draft autosave API.
@@ -110,7 +150,7 @@ alembic upgrade head        # creates tables, RLS policies, and the agentsphere_
 python -m app.db.seed       # idempotent: permission catalog, default roles, dev tenant/user
 uvicorn app.main:app --reload --port 8000
 
-# separate terminal: async execution worker
+# separate terminal: async execution worker (also runs the schedule tick)
 arq app.worker.WorkerSettings
 ```
 

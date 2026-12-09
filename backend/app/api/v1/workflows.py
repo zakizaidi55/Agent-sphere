@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.billing.quota import check_static, release_reservation
+from app.core.audit import record_audit_event
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.authorization import require_permission
@@ -20,6 +22,7 @@ from app.services.execution_monitoring import (
     build_execution_event_payload,
     record_execution_event,
 )
+from app.services.trigger_service import sync_workflow_triggers
 from app.workers.queue import enqueue_workflow_execution_job
 from app.schemas.workflow import (
     ValidationIssueRead,
@@ -115,6 +118,7 @@ async def create_workflow(
     db: AsyncSession = Depends(get_db),
     tenant_ctx: TenantContext = Depends(require_permission("workflow:create")),
 ) -> WorkflowDetail:
+    await check_static(db, tenant_ctx.tenant_id, "workflows")
     workflow = Workflow(
         tenant_id=tenant_ctx.tenant_id,
         name=payload.name,
@@ -186,6 +190,45 @@ async def delete_workflow(
     workflow = await _get_owned_workflow(db, workflow_id, tenant_ctx.tenant_id)
     await db.delete(workflow)
     await db.commit()
+
+
+@router.post("/{workflow_id}/archive", response_model=WorkflowDetail)
+async def archive_workflow(
+    workflow_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    tenant_ctx: TenantContext = Depends(require_permission("workflow:update")),
+) -> WorkflowDetail:
+    """Hides the workflow and blocks new executions (they require status `published`). Nothing is deleted;
+    history, versions and triggers stay intact and `unarchive` restores the previous state."""
+    workflow = await _get_owned_workflow(db, workflow_id, tenant_ctx.tenant_id)
+    if workflow.status == WorkflowStatus.archived:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Workflow is already archived")
+    workflow.status = WorkflowStatus.archived
+    await record_audit_event(db, action="workflow.archived", resource_type="workflow", resource_id=str(workflow.id),
+                             tenant_id=tenant_ctx.tenant_id, user_id=tenant_ctx.user_id)
+    await db.flush()
+    await db.refresh(workflow, attribute_names=["versions", "updated_at"])
+    await db.commit()
+    return _to_detail(workflow)
+
+
+@router.post("/{workflow_id}/unarchive", response_model=WorkflowDetail)
+async def unarchive_workflow(
+    workflow_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    tenant_ctx: TenantContext = Depends(require_permission("workflow:update")),
+) -> WorkflowDetail:
+    workflow = await _get_owned_workflow(db, workflow_id, tenant_ctx.tenant_id)
+    if workflow.status != WorkflowStatus.archived:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Workflow is not archived")
+    workflow.status = (WorkflowStatus.published if workflow.published_version_number is not None
+                       else WorkflowStatus.draft)
+    await record_audit_event(db, action="workflow.unarchived", resource_type="workflow", resource_id=str(workflow.id),
+                             tenant_id=tenant_ctx.tenant_id, user_id=tenant_ctx.user_id)
+    await db.flush()
+    await db.refresh(workflow, attribute_names=["versions", "updated_at"])
+    await db.commit()
+    return _to_detail(workflow)
 
 
 @router.put("/{workflow_id}", response_model=WorkflowDetail)
@@ -298,6 +341,15 @@ async def publish_workflow(
     )
     db.add(new_draft)
 
+    # Reconcile schedule/webhook trigger declarations with this version.
+    await sync_workflow_triggers(
+        db,
+        tenant_id=tenant_ctx.tenant_id,
+        user_id=tenant_ctx.user_id,
+        workflow_id=workflow.id,
+        definition=definition,
+    )
+
     await db.flush()
     await db.commit()
 
@@ -401,6 +453,7 @@ async def execute_workflow_endpoint(
     except Exception as exc:
         execution.status = ExecutionStatus.failed
         execution.error_message = f"Failed to enqueue execution job: {exc}"
+        await release_reservation(db, tenant_ctx.tenant_id, f"wfexec:{execution.id}")  # never started: not billed
         failed_event = await record_execution_event(
             db,
             tenant_id=tenant_ctx.tenant_id,

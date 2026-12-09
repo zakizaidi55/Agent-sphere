@@ -28,6 +28,9 @@ from langchain_openai import ChatOpenAI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.billing import quota
+from app.billing import usage as usage_lib
+from app.billing.errors import QuotaError
 from app.core.config import get_settings
 from app.engine.node_executors.base import NodeExecutionContext, NodeExecutionError
 from app.engine.registry import register
@@ -81,6 +84,14 @@ async def execute_ai_agent(
         messages.append(SystemMessage(content=render_template(system_prompt, state)))
     messages.append(HumanMessage(content=rendered_prompt))
 
+    db = context.db_session
+    tenant_uuid = uuid.UUID(context.tenant_id)
+    if db is not None:
+        try:
+            await quota.check_remaining(db, tenant_uuid, "llm_tokens", 1)
+        except QuotaError as exc:
+            raise NodeExecutionError(f"Quota: {exc.message}") from exc
+
     try:
         llm = ChatOpenAI(
             model=model_name,
@@ -96,6 +107,21 @@ async def execute_ai_agent(
         # error type/message, which LangChain already sanitizes of
         # credentials.
         raise NodeExecutionError(f"AI provider error: {exc}") from exc
+
+    if db is not None:
+        # Meter this model call: provider-reported tokens when present, otherwise a labelled estimate.
+        um = getattr(response, "usage_metadata", None) or {}
+        reported = isinstance(um.get("input_tokens"), int) or isinstance(um.get("output_tokens"), int)
+        in_t = int(um.get("input_tokens") or 0) if reported else usage_lib.estimate_tokens(
+            *(m.content for m in messages if isinstance(m.content, str)))
+        out_t = int(um.get("output_tokens") or 0) if reported else usage_lib.estimate_tokens(str(response.content))
+        base = f"inline:{context.execution_id}:{node.id}:{int(state.get('attempt') or 0)}"
+        common = {"source": "provider" if reported else "estimated", "unit": "tokens", "resource_id": node.id,
+                  "execution_id": uuid.UUID(context.execution_id) if context.execution_id else None,
+                  "metadata": {"model": model_name, "mode": "inline"}}
+        await usage_lib.record_usage(db, tenant_uuid, "llm_input_tokens", in_t, key=base + ":in", **common)
+        await usage_lib.record_usage(db, tenant_uuid, "llm_output_tokens", out_t, key=base + ":out",
+                                     cost_usd=usage_lib.llm_cost_usd(in_t, out_t), **common)
 
     return {"response": response.content, "model": model_name}
 
@@ -152,9 +178,13 @@ async def _execute_managed_agent(
             input_payload=input_payload,
             version_number=version_number,
             workflow_execution_id=workflow_execution_id,
+            node_id=node.id,
+            attempt=int(state.get("attempt") or 0),
         )
     except AgentExecutionError as exc:
         raise NodeExecutionError(str(exc)) from exc
+    except QuotaError as exc:
+        raise NodeExecutionError(f"Quota: {exc.message}") from exc
 
     output = execution.output_payload or {}
     return {
@@ -164,4 +194,6 @@ async def _execute_managed_agent(
         "agent_execution_id": str(execution.id),
         "agent_id": str(execution.agent_id),
         "agent_version_id": str(execution.agent_version_id),
+        **{k: output[k] for k in ("citations", "unverifiedCitations", "retrievedSources", "grounded",
+                                  "knowledgeSearched") if k in output},
     }

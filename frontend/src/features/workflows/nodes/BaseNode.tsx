@@ -29,6 +29,7 @@ const RUN_STATUS_RING: Record<NodeExecutionStatus, string> = {
   completed: 'ring-2 ring-[var(--success)]',
   failed: 'ring-2 ring-destructive',
   skipped: 'ring-2 ring-muted-foreground/30 opacity-60',
+  waiting: 'ring-2 ring-pink-400 shadow-[0_0_0_4px_rgba(244,114,182,0.25)] animate-pulse',
 }
 
 export function BaseNode({

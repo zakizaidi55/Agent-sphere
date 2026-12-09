@@ -131,7 +131,7 @@ class AgentVersion(Base):
 class AgentTool(Base):
     __tablename__ = "agent_tools"
     __table_args__ = (
-        UniqueConstraint("agent_version_id", "tool_id", name="uq_agent_version_tool"),
+        UniqueConstraint("agent_version_id", "tool_key", name="uq_agent_version_tool_key"),
         Index("ix_agent_tools_tenant_id", "tenant_id"),
     )
 
@@ -146,7 +146,9 @@ class AgentTool(Base):
         ForeignKey("agent_versions.id", ondelete="CASCADE"),
         nullable=False,
     )
-    tool_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    # Legacy M7 placeholder (unused); the registry key below is authoritative.
+    tool_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    tool_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     permissions: Mapped[list[str]] = mapped_column(JSONB, default=list, nullable=False)
     configuration: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -225,6 +227,10 @@ class AgentExecution(Base):
     output_payload: Mapped[dict | None] = mapped_column("output", JSONB, nullable=True)
     error_message: Mapped[str | None] = mapped_column("error", Text, nullable=True)
     token_usage: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    # Workflow node that ran this agent + the tool-loop transcript saved while
+    # paused for a tool-call approval (cleared on completion).
+    node_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    transcript: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

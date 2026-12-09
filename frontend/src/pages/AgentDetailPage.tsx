@@ -10,15 +10,25 @@ import {
   useTestAgent,
   useUpdateAgent,
 } from '@/features/agents/api'
-import { Loader2, Play, UploadCloud } from 'lucide-react'
+import { useKnowledgeBases } from '@/features/knowledge/api'
+import { usePermissions } from '@/app/usePermissions'
+import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { useDeleteAgent, useDuplicateAgent } from '@/features/agents/api'
+import { Copy, Loader2, Pencil, Play, Trash2, UploadCloud } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 
 export function AgentDetailPage() {
   const { agentId } = useParams<{ agentId: string }>()
   const { data, isLoading, isError } = useAgent(agentId)
   const { data: versions } = useAgentVersions(agentId)
   const { data: executions } = useAgentExecutions(agentId)
+  const { data: allKbs } = useKnowledgeBases()
+  const { can } = usePermissions()
+  const navigate = useNavigate()
+  const duplicate = useDuplicateAgent()
+  const del = useDeleteAgent({ onSuccess: () => navigate('/agents') })
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const { mutate: publish, isPending: isPublishing } = usePublishAgent()
   const { mutate: testAgent, isPending: isTesting, error: testError } = useTestAgent()
   const { mutate: updateAgent, isPending: isSaving } = useUpdateAgent()
@@ -33,7 +43,7 @@ export function AgentDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="flex h-screen items-center justify-center">
+      <div className="flex h-64 items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     )
@@ -41,7 +51,7 @@ export function AgentDetailPage() {
 
   if (isError || !data) {
     return (
-      <div className="flex h-screen items-center justify-center text-sm text-muted-foreground">
+      <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
         Agent not found.
       </div>
     )
@@ -75,7 +85,7 @@ export function AgentDetailPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl p-8">
+    <div className="mx-auto max-w-6xl p-4 md:p-8">
       <div className="mb-4 flex items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">{agent.name}</h1>
@@ -89,9 +99,19 @@ export function AgentDetailPage() {
             {isPublishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}
             Publish
           </Button>
-          <Link to="/agents">
-            <Button variant="outline">Back</Button>
-          </Link>
+          {can('agent:update') && (
+            <Link to={`/agents/${agentId}/edit`}>
+              <Button variant="outline"><Pencil className="h-4 w-4" />Edit</Button>
+            </Link>
+          )}
+          {can('agent:create') && (
+            <Button variant="outline" disabled={duplicate.isPending} onClick={() => duplicate.mutate(agentId, { onSuccess: (d) => navigate(`/agents/${d.agent.id}`) })}>
+              <Copy className="h-4 w-4" />Duplicate
+            </Button>
+          )}
+          {can('agent:delete') && (
+            <Button variant="destructive" onClick={() => setConfirmDelete(true)}><Trash2 className="h-4 w-4" />Delete</Button>
+          )}
         </div>
       </div>
 
@@ -125,6 +145,74 @@ export function AgentDetailPage() {
         </section>
       </div>
 
+      <section className="mt-4 rounded-lg border p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold">Tools (draft version)</h2>
+          <Link className="text-xs underline" to="/tools">
+            Tool catalog &amp; history
+          </Link>
+        </div>
+        {draft.tools.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No tools enabled for this agent.</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs">
+            {draft.tools.map((tool) => {
+              const cfg = tool.configuration as {
+                connectionId?: string
+                approval?: { mode?: string }
+              }
+              return (
+                <li key={tool.id} className="flex flex-wrap items-center gap-2 rounded border p-2">
+                  <span className="font-mono">{tool.tool_key}</span>
+                  <Badge variant={tool.permissions.includes('write') ? 'warning' : 'secondary'}>
+                    {tool.permissions.includes('write') ? 'read + write' : 'read only'}
+                  </Badge>
+                  {cfg.approval?.mode && cfg.approval.mode !== 'never' && (
+                    <Badge variant="outline">approval: {cfg.approval.mode}</Badge>
+                  )}
+                  {!cfg.connectionId && <span className="text-muted-foreground">no connection selected</span>}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-4 rounded-lg border p-4">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold">Knowledge bases (draft version)</h2>
+          <Link className="text-xs underline" to="/knowledge">
+            Manage knowledge bases
+          </Link>
+        </div>
+        {draft.knowledge_bases.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No knowledge bases assigned: this agent cannot search documents.</p>
+        ) : (
+          <ul className="space-y-1.5 text-xs">
+            {draft.knowledge_bases.map((kb) => {
+              const info = allKbs?.find((k) => k.id === kb.knowledge_base_id)
+              return (
+                <li key={kb.id} className="flex flex-wrap items-center gap-2 rounded border p-2">
+                  {info ? (
+                    <Link className="font-medium underline" to={`/knowledge/${info.id}`}>
+                      {info.name}
+                    </Link>
+                  ) : (
+                    <span className="font-mono">{kb.knowledge_base_id}</span>
+                  )}
+                  {info && !info.enabled && <Badge variant="secondary">disabled</Badge>}
+                  {Object.entries(kb.retrieval_configuration).map(([k, v]) => (
+                    <Badge key={k} variant="outline">
+                      {k}: {String(v)}
+                    </Badge>
+                  ))}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <section className="rounded-lg border p-4">
           <h2 className="mb-3 text-sm font-semibold">Versions</h2>
@@ -157,6 +245,22 @@ export function AgentDetailPage() {
               <p>Status: {latestExecution.status}</p>
               <p>Duration: {latestExecution.duration_ms ?? 'n/a'} ms</p>
               <p>Tokens: {JSON.stringify(latestExecution.token_usage)}</p>
+              {Array.isArray((latestExecution.output_payload as { citations?: unknown[] } | null)?.citations) && (
+                <div data-testid="citations" className="mt-1">
+                  <p className="font-medium">Sources cited</p>
+                  <ul className="list-disc pl-4">
+                    {(
+                      (latestExecution.output_payload as { citations: { citation: string; filename: string; page: string | null }[] })
+                        .citations
+                    ).map((c) => (
+                      <li key={c.citation}>
+                        [{c.citation}] {c.filename}
+                        {c.page ? ` (p. ${c.page})` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {latestExecution.error_message && (
                 <p className="text-destructive">Error: {latestExecution.error_message}</p>
               )}
@@ -169,6 +273,20 @@ export function AgentDetailPage() {
           )}
         </section>
       </div>
+      {confirmDelete && (
+        <Dialog open onOpenChange={(o) => !o && setConfirmDelete(false)}>
+          <DialogHeader>
+            <DialogTitle>Delete “{agent.name}”?</DialogTitle>
+            <DialogDescription>
+              All versions and the agent's execution history are permanently deleted. Workflows that reference it will fail until updated.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmDelete(false)}>Cancel</Button>
+            <Button variant="destructive" disabled={del.isPending} onClick={() => del.mutate(agentId)}>Delete agent</Button>
+          </DialogFooter>
+        </Dialog>
+      )}
     </div>
   )
 }

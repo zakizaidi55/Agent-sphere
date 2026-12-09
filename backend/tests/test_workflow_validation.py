@@ -196,11 +196,11 @@ def test_missing_required_config_rejected():
     assert any(e.code == "missing_config" and e.node_id == "agent_1" for e in result.errors)
 
 
-def test_unsupported_node_type_blocked_when_require_executable():
+def test_api_request_is_executable_when_require_executable():
     definition = _def(
         nodes=[
             _node("trigger_1", "manual_trigger"),
-            _node("api_1", "api_request", {}),
+            _node("api_1", "api_request", {"method": "GET", "url": "https://example.com"}),
             _node("output_1", "output", {"output_key": "result"}),
         ],
         edges=[_edge("trigger_1", "api_1"), _edge("api_1", "output_1")],
@@ -209,5 +209,18 @@ def test_unsupported_node_type_blocked_when_require_executable():
     assert plain_result.valid
 
     strict_result = validate_workflow_definition(definition, require_executable=True)
-    assert not strict_result.valid
-    assert any(e.code == "no_executor" for e in strict_result.errors)
+    assert strict_result.valid
+
+
+def test_transform_data_requires_expression():
+    definition = _def(
+        nodes=[
+            _node("trigger_1", "manual_trigger"),
+            _node("t_1", "transform_data", {"mode": "template"}),
+            _node("output_1", "output", {"output_key": "result"}),
+        ],
+        edges=[_edge("trigger_1", "t_1"), _edge("t_1", "output_1")],
+    )
+    result = validate_workflow_definition(definition)
+    assert not result.valid
+    assert any(e.code == "missing_config" and e.node_id == "t_1" for e in result.errors)

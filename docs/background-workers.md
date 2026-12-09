@@ -158,6 +158,21 @@ Scale workers by launching multiple worker processes with the same command.
 - `WORKFLOW_EXECUTION_TIMEOUT_SECONDS` (default: `120`)
 - `WORKFLOW_STALE_RUNNING_TIMEOUT_SECONDS` (default: `600`)
 
+## Scheduler (Milestone 10)
+
+The worker also hosts the schedule tick as an ARQ cron job (`scheduler_tick_job`,
+`app/workers/scheduler_jobs.py`); trigger-created executions are enqueued on the same queue with the
+same deterministic job ids. See [triggers-and-automation.md](triggers-and-automation.md).
+`app/worker.py` declares the worker settings explicitly because ARQ reads the class's own
+`__dict__` and ignores inherited attributes.
+
+## Approvals (Milestone 11)
+
+A `human_approval` node pauses the execution (`waiting_approval`) at a persisted LangGraph checkpoint; the worker
+is released. A decision re-queues it with job id `wfresume:{approval_id}` and the worker resumes from the
+checkpoint. Worker startup recovery deliberately ignores `waiting_approval`. The cron job
+`approval_maintenance_job` handles expiry and notification delivery. See [human-approval.md](human-approval.md).
+
 ## Notes on side effects and retries
 
 To avoid blind replay of non-idempotent operations, the worker prevents
@@ -167,3 +182,19 @@ non-idempotent node types (`api_request`, `webhook_trigger`,
 
 Future milestones can extend this with explicit idempotency keys per tool,
 external outbox patterns, and side-effect checkpoints.
+
+
+## Knowledge-base document processing (Milestone 13)
+
+`process_document_job(document_id, tenant_id, revision)` (job id `kbdoc:{doc}:{revision}`) parses, chunks, embeds and stores a
+document; transient embedding errors raise ARQ `Retry` (bounded by `KB_MAX_PROCESSING_ATTEMPTS`). `kb_maintenance_job`
+(cron, every minute) re-queues pending documents whose job was lost and fails documents stuck in `processing`
+(`KB_STRANDED_PENDING_SECONDS`, `KB_STALE_PROCESSING_SECONDS`). The worker needs the same `EMBEDDING_*` settings as the API.
+
+
+## Quotas in the worker (Milestone 14)
+
+Before running an execution the worker acquires a **concurrency slot** (`slot:{execution}`, TTL = timeout + 120 s). No slot ⇒ `Retry(defer=QUOTA_SLOT_RETRY_SECONDS)`: the execution stays `queued`
+(this is not a failure). It then commits the API-time `workflow_executions` reservation (usage counted once), runs, and releases the slot in `finally` (also when paused for approval).
+`quota_maintenance_job` (cron, every minute) marks expired reservations/leases. Document processing consumes `kb_documents_processed`/`embedding_tokens` and fails the document with
+`quota_exceeded` (user-visible) if the allowance is exhausted.

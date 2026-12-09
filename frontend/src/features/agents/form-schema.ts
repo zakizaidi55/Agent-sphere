@@ -16,6 +16,7 @@ export const agentFormSchema = z.object({
 })
 
 export type AgentFormValues = z.infer<typeof agentFormSchema>
+export type AgentFormInput = z.input<typeof agentFormSchema>
 
 export const agentFormDefaults: AgentFormValues = {
   name: '',
@@ -24,7 +25,7 @@ export const agentFormDefaults: AgentFormValues = {
   system_prompt: '',
   user_prompt: 'Answer based on input: {input}',
   model_provider: 'openai',
-  model_name: 'gpt-4o-mini',
+  model_name: 'llama3.2:1b',
   temperature: 0.2,
   max_tokens: 1024,
   timeout: 30,

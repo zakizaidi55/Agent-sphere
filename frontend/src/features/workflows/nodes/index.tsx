@@ -1,3 +1,4 @@
+import { describeSchedule } from '@/features/automation/schedule-form'
 import { BaseNode, NODE_TYPE_COLORS } from '@/features/workflows/nodes/BaseNode'
 import type { WorkflowNodeData } from '@/features/workflows/rf-adapter'
 import type {
@@ -125,7 +126,10 @@ export function HumanApprovalNode({ data, selected }: Props) {
       <span className="text-muted-foreground">
         {config.approverRoles.length > 0
           ? config.approverRoles.join(', ')
-          : 'No approvers set'}
+          : (config.assigneeUserIds?.length ?? 0) > 0
+            ? `${config.assigneeUserIds?.length} named approver(s)`
+            : 'Anyone with approval permission'}
+        {(config.requiredApprovals ?? 1) > 1 ? ` · ${config.requiredApprovals} approvals` : ''}
       </span>
     </BaseNode>
   )
@@ -158,10 +162,11 @@ export function ScheduleTriggerNode({ data, selected }: Props) {
       subtitle="Schedule Trigger"
       selected={selected}
       showTargetHandle={false}
+      outputHandles={[]}
       runStatus={data.runStatus}
     >
       <span className="font-mono text-[10px] text-muted-foreground">
-        {config.cronExpression} ({config.timezone}) —{' '}
+        {describeSchedule(data.config as Record<string, unknown>)} —{' '}
         {config.enabled ? 'enabled' : 'disabled'}
       </span>
     </BaseNode>
@@ -178,11 +183,13 @@ export function WebhookTriggerNode({ data, selected }: Props) {
       subtitle="Webhook Trigger"
       selected={selected}
       showTargetHandle={false}
+      outputHandles={[]}
       runStatus={data.runStatus}
     >
       <span className="text-muted-foreground">
-        {config.webhookPath ?? '(URL assigned on publish)'} ·{' '}
-        {config.requireSignature ? 'signed' : 'unsigned'}
+        {(config.allowedMethods ?? ['POST']).join('/')} ·{' '}
+        {config.authMode === 'secret' ? 'shared secret' : 'signed'} ·{' '}
+        {config.enabled ? 'enabled' : 'disabled'}
       </span>
     </BaseNode>
   )

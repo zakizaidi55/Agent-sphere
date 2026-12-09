@@ -33,6 +33,7 @@ class MembershipStatus(str, enum.Enum):
 
 class InvitationStatus(str, enum.Enum):
     pending = "pending"
+    declined = "declined"
     accepted = "accepted"
     expired = "expired"
     revoked = "revoked"

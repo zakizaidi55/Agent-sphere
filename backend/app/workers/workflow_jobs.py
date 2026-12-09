@@ -7,15 +7,24 @@ from typing import Any
 from arq.worker import Retry
 from sqlalchemy import select, text
 
+from app.billing import quota
+from app.billing.errors import QuotaExceeded, WorkspaceInactive
+from app.billing.usage import record_usage
 from app.core.config import get_settings
 from app.core.database import AdminSessionLocal, AsyncSessionLocal
 from app.engine.executor import ExecutionError, run_execution_attempt
 from app.models.workflow import ExecutionStatus, NodeExecution, NodeExecutionStatus, WorkflowExecution
+from app.services.event_dispatch import emit_workflow_terminal_event
 from app.services.execution_events_bus import publish_execution_event
 from app.services.execution_monitoring import (
     build_execution_event_payload,
     record_execution_event,
 )
+
+from app.workers.approval_jobs import approval_maintenance_job, build_approval_cron_jobs
+from app.workers.kb_jobs import build_kb_cron_jobs, kb_maintenance_job, process_document_job
+from app.workers.quota_jobs import build_quota_cron_jobs, quota_maintenance_job
+from app.workers.scheduler_jobs import build_cron_jobs, scheduler_tick_job
 
 NON_IDEMPOTENT_NODE_TYPES = {"api_request", "webhook_trigger", "human_approval"}
 
@@ -108,6 +117,17 @@ async def _record_and_publish(
         return
 
 
+async def _release_slot(tenant_id: uuid.UUID, key: str) -> None:
+    """Release the concurrency slot on a fresh session (the run may have committed/rolled back the main one)."""
+    try:
+        async with AsyncSessionLocal() as s:
+            await _set_tenant_context(s, tenant_id, None)
+            await quota.release_slot(s, tenant_id, key)
+            await s.commit()
+    except Exception:  # noqa: BLE001 - the lease TTL + sweeper recover a missed release
+        pass
+
+
 async def process_workflow_execution_job(
     ctx: dict[str, Any], execution_id: str, tenant_id: str
 ) -> None:
@@ -137,6 +157,7 @@ async def process_workflow_execution_job(
             execution.cancelled_at = datetime.now(UTC)
             execution.completed_at = datetime.now(UTC)
             execution.error_message = "Execution cancelled before worker start"
+            await quota.release_reservation(session, execution.tenant_id, f"wfexec:{execution.id}")
             await _record_and_publish(
                 session,
                 execution,
@@ -148,18 +169,59 @@ async def process_workflow_execution_job(
             await session.commit()
             return
 
+        # --- plan enforcement in the worker: concurrency slot first, then count the execution ---
+        slot_key = f"slot:{execution_uuid}"
+        tenant_for_exec = execution.tenant_id
+        try:
+            await quota.acquire_slot(session, tenant_for_exec, slot_key, ttl_seconds=(execution.timeout_seconds or 120) + 120)
+            if not await quota.commit_reservation(session, tenant_for_exec, f"wfexec:{execution_uuid}", events=[
+                {"resource_type": "workflow_executions", "quantity": 1, "execution_id": execution_uuid,
+                 "user_id": execution.created_by}]):
+                await record_usage(session, tenant_for_exec, "workflow_executions", 1,
+                                   key=f"commit:wfexec:{execution_uuid}:0", resource_id=str(execution_uuid),
+                                   execution_id=execution_uuid, user_id=execution.created_by)
+            await session.commit()  # persists the lease and releases the advisory lock
+            await _set_tenant_context(session, tenant_for_exec, execution.created_by)
+        except QuotaExceeded:
+            # No free concurrency slot: this is not a failure. The execution stays queued and the job is retried.
+            await session.rollback()
+            raise Retry(defer=settings.quota_slot_retry_seconds)
+        except WorkspaceInactive as exc:
+            await session.rollback()
+            await _set_tenant_context(session, tenant_for_exec, None)
+            execution = await _get_execution(session, execution_uuid, tenant_for_exec)
+            execution.status = ExecutionStatus.failed
+            execution.completed_at = datetime.now(UTC)
+            execution.error_message = exc.message
+            await quota.release_reservation(session, tenant_for_exec, f"wfexec:{execution_uuid}")
+            await session.commit()
+            return
+
         try:
             result = await run_execution_attempt(
                 session,
                 execution_id=execution_uuid,
-                tenant_id=execution.tenant_id,
+                tenant_id=tenant_for_exec,
                 worker_id=worker_id,
-                on_event=lambda payload: publish_execution_event(str(execution.tenant_id), payload),
+                on_event=lambda payload: publish_execution_event(str(tenant_for_exec), payload),
             )
         except ExecutionError:
             await session.rollback()
             raise
+        finally:
+            await _release_slot(tenant_for_exec, slot_key)
 
+        # run_execution_attempt commits its transaction internally.
+        # RLS context set via set_config(..., true) is transaction-scoped,
+        # so we must re-apply tenant/user context before any further
+        # updates in this session.
+        await _set_tenant_context(session, tenant_for_exec, result.created_by)
+
+        if result.status == ExecutionStatus.completed:
+            await emit_workflow_terminal_event(
+                result, failed=False, session_factory=AsyncSessionLocal
+            )
+            return
         if result.status != ExecutionStatus.failed:
             return
 
@@ -176,6 +238,9 @@ async def process_workflow_execution_job(
                 worker_id=worker_id,
             )
             await session.commit()
+            await emit_workflow_terminal_event(
+                result, failed=True, session_factory=AsyncSessionLocal
+            )
             return
 
         if await _has_completed_non_idempotent_nodes(session, result.id):
@@ -190,6 +255,9 @@ async def process_workflow_execution_job(
                 worker_id=worker_id,
             )
             await session.commit()
+            await emit_workflow_terminal_event(
+                result, failed=True, session_factory=AsyncSessionLocal
+            )
             return
 
         backoff_seconds = _calculate_backoff_seconds(retry_number)
@@ -276,7 +344,15 @@ async def on_worker_shutdown(ctx: dict[str, Any]) -> None:
 
 
 class WorkerSettings:
-    functions = [process_workflow_execution_job]
+    functions = [
+        process_workflow_execution_job,
+        scheduler_tick_job,
+        approval_maintenance_job,
+        process_document_job,
+        kb_maintenance_job,
+        quota_maintenance_job,
+    ]
+    cron_jobs = build_cron_jobs() + build_approval_cron_jobs() + build_kb_cron_jobs() + build_quota_cron_jobs()
     on_startup = on_worker_startup
     on_shutdown = on_worker_shutdown
     redis_settings = None

@@ -44,22 +44,40 @@ export interface ManualTriggerConfig {
   description?: string
 }
 
+export type ScheduleType = 'once' | 'interval' | 'cron'
+
+/** Keys are the backend's `schedule_trigger` config contract
+ * (backend/app/services/trigger_config.py) -- camelCase on purpose. */
 export interface ScheduleTriggerConfig {
-  /** Cron expression, e.g. "0 9 * * MON". */
-  cronExpression: string
+  scheduleType: ScheduleType
+  /** 5-field cron expression (scheduleType = 'cron'). */
+  cronExpression?: string
+  /** Seconds between runs (scheduleType = 'interval'); backend minimum applies. */
+  intervalSeconds?: number
+  /** ISO local date-time in `timezone` (scheduleType = 'once'). */
+  runAt?: string
+  /** IANA timezone, e.g. "America/New_York". */
   timezone: string
-  enabled: boolean
+  /** ISO date or date-time; inclusive bounds. */
   startDate?: string
   endDate?: string
+  enabled: boolean
+  /** Static JSON merged into the execution input. */
+  inputData?: Record<string, unknown>
 }
 
+export type WebhookAuthMode = 'signature' | 'secret'
+
+/** Keys are the backend's `webhook_trigger` config contract. The public
+ * endpoint and secret are server-generated on publish and are never part
+ * of the node config. */
 export interface WebhookTriggerConfig {
-  /** Server-assigned once the workflow is published; empty in the draft. */
-  webhookPath?: string
-  requireSignature: boolean
-  /** Reference to a stored credential holding the signing secret -- never
-   * a raw secret value (see docs/security.md credential handling). */
-  secretCredentialId?: string
+  allowedMethods: HttpMethod[]
+  authMode: WebhookAuthMode
+  /** JSON Schema (draft 2020-12) the payload must satisfy. */
+  payloadSchema?: Record<string, unknown>
+  rateLimitPerMinute?: number
+  enabled: boolean
 }
 
 export interface AIAgentConfig {
@@ -118,10 +136,28 @@ export interface DelayConfig {
   durationSeconds: number
 }
 
+export type ApprovalOnExpire = 'reject' | 'fail'
+
+/** Keys are the backend's `human_approval` config contract
+ * (backend/app/engine/approval_config.py) -- camelCase on purpose. */
 export interface HumanApprovalConfig {
-  approverRoles: string[]
+  /** Request title; may use {{ input.x }} / {{ node_outputs.n.key }}. */
+  title?: string
+  /** Shown to approvers; same templating as `title`. */
   instructions: string
+  /** Role names whose members may decide (e.g. "admin"). */
+  approverRoles: string[]
+  /** Individual approver user ids. With neither list, anyone holding
+   * `approval:decide` may decide. */
+  assigneeUserIds?: string[]
+  requiredApprovals?: number
+  allowSelfApproval?: boolean
   timeoutHours?: number
+  /** What happens when the request expires: continue along the rejected
+   * path, or fail the execution. */
+  onExpire?: ApprovalOnExpire
+  /** State paths shown to approvers, e.g. "input.amount". Secrets are masked. */
+  contextFields?: string[]
 }
 
 export type OutputFormat = 'json' | 'text'
@@ -244,12 +280,14 @@ export const NODE_TYPE_METADATA: Record<
   },
   schedule_trigger: {
     label: 'Schedule Trigger',
-    description: 'Starts the workflow on a cron schedule.',
+    description:
+      'Declares a schedule (one-time, interval or cron) that starts this workflow once published.',
     outputs: [{ key: 'triggeredAt', label: 'Triggered At' }],
   },
   webhook_trigger: {
     label: 'Webhook Trigger',
-    description: 'Starts the workflow when a webhook URL receives a request.',
+    description:
+      'Declares a secured webhook endpoint that starts this workflow once published.',
     outputs: [
       { key: 'payload', label: 'Payload' },
       { key: 'headers', label: 'Headers' },
@@ -310,17 +348,20 @@ export function defaultConfigForType<T extends WorkflowNodeType>(
   const defaults: NodeConfigByType = {
     manual_trigger: {},
     schedule_trigger: {
+      scheduleType: 'cron',
       cronExpression: '0 9 * * *',
       timezone: 'UTC',
-      enabled: false,
+      enabled: true,
     },
     webhook_trigger: {
-      requireSignature: true,
+      allowedMethods: ['POST'],
+      authMode: 'signature',
+      enabled: true,
     },
     ai_agent: {
         agent_id: undefined,
         agent_version_number: undefined,
-      model: 'gpt-4o-mini',
+      model: 'llama3.2:1b',
       system_prompt: '',
       user_prompt: '',
       temperature: 0.2,
@@ -346,8 +387,13 @@ export function defaultConfigForType<T extends WorkflowNodeType>(
       durationSeconds: 5,
     },
     human_approval: {
+      title: '',
       approverRoles: [],
       instructions: '',
+      requiredApprovals: 1,
+      allowSelfApproval: true,
+      onExpire: 'reject',
+      contextFields: [],
     },
     output: {
       output_key: 'result',

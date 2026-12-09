@@ -4,10 +4,11 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.billing.quota import check_static
 from app.core.audit import record_audit_event
 from app.core.authorization import require_permission
 from app.core.database import get_db
@@ -71,7 +72,7 @@ def _build_version(
     version.tools = [
         AgentTool(
             tenant_id=tenant_id,
-            tool_id=tool.tool_id,
+            tool_key=tool.tool_key,
             permissions=tool.permissions,
             configuration=tool.configuration,
         )
@@ -86,6 +87,29 @@ def _build_version(
         for kb in payload.knowledge_bases
     ]
     return version
+
+
+async def _commit(db: AsyncSession, tenant_ctx: TenantContext) -> None:
+    """Commit, then re-apply the tenant context: `set_config(..., true)` is
+    transaction-local, so under the RLS-enforced app role every read after a
+    commit (refresh, audit insert) is invisible until it is restored."""
+    await db.commit()
+    await db.execute(
+        text("SELECT set_config('app.current_tenant_id', :t, true)"),
+        {"t": str(tenant_ctx.tenant_id)},
+    )
+
+
+async def _validate_tools(db: AsyncSession, tenant_ctx: TenantContext, version_cfg) -> None:
+    from app.services.agent_tools import ToolConfigError, validate_knowledge_bases, validate_tool_configs
+
+    try:
+        await validate_tool_configs(
+            db, tenant_ctx.tenant_id, tenant_ctx.user_id, version_cfg.tools, tenant_ctx.role_id
+        )
+        await validate_knowledge_bases(db, tenant_ctx.tenant_id, version_cfg.knowledge_bases)
+    except ToolConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 async def _get_owned_agent(
@@ -118,6 +142,8 @@ async def create_agent(
         status=AgentStatus.draft,
         created_by=tenant_ctx.user_id,
     )
+    await _validate_tools(db, tenant_ctx, payload.version)
+    await check_static(db, tenant_ctx.tenant_id, "agents")
     initial = _build_version(
         tenant_ctx.tenant_id, tenant_ctx.user_id, 1, payload.version
     )
@@ -125,7 +151,7 @@ async def create_agent(
     db.add(agent)
     await db.flush()
     await db.refresh(agent, attribute_names=["versions", "created_at", "updated_at"])
-    await db.commit()
+    await _commit(db, tenant_ctx)
 
     await record_audit_event(
         db,
@@ -181,7 +207,7 @@ async def update_agent(
 
     await db.flush()
     await db.refresh(agent)
-    await db.commit()
+    await _commit(db, tenant_ctx)
 
     await record_audit_event(
         db,
@@ -204,7 +230,7 @@ async def delete_agent(
 ) -> None:
     agent = await _get_owned_agent(db, tenant_ctx.tenant_id, agent_id)
     await db.delete(agent)
-    await db.commit()
+    await _commit(db, tenant_ctx)
     await record_audit_event(
         db,
         tenant_id=tenant_ctx.tenant_id,
@@ -225,6 +251,7 @@ async def create_agent_version(
 ) -> AgentVersionRead:
     agent = await _get_owned_agent(db, tenant_ctx.tenant_id, agent_id)
     next_version_number = max((version.version_number for version in agent.versions), default=0) + 1
+    await _validate_tools(db, tenant_ctx, payload.version)
     version = _build_version(
         tenant_ctx.tenant_id,
         tenant_ctx.user_id,
@@ -233,7 +260,7 @@ async def create_agent_version(
     )
     agent.versions.append(version)
     await db.flush()
-    await db.commit()
+    await _commit(db, tenant_ctx)
     await db.refresh(version, attribute_names=["tools", "knowledge_bases"])
 
     await record_audit_event(
@@ -308,7 +335,7 @@ async def publish_agent(
     new_draft.tools = [
         AgentTool(
             tenant_id=tenant_ctx.tenant_id,
-            tool_id=tool.tool_id,
+            tool_key=tool.tool_key,
             permissions=tool.permissions,
             configuration=tool.configuration,
         )
@@ -325,7 +352,7 @@ async def publish_agent(
     db.add(new_draft)
 
     await db.flush()
-    await db.commit()
+    await _commit(db, tenant_ctx)
     await db.refresh(draft, attribute_names=["tools", "knowledge_bases"])
 
     await record_audit_event(

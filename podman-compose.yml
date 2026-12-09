@@ -1,6 +1,10 @@
 services:
   postgres:
-    image: docker.io/library/postgres:16-alpine
+    # postgres:16-alpine + pgvector (Milestone 13); build: infra/postgres/Containerfile
+    image: localhost/agentsphere-postgres-pgvector:16
+    build:
+      context: ./infra/postgres
+      dockerfile: Containerfile
     container_name: agentsphere-postgres
     environment:
       # POSTGRES_USER becomes the initdb bootstrap superuser — used only

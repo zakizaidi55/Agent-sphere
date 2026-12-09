@@ -1,5 +1,6 @@
 import { apiClient } from '@/lib/api-client'
 import type {
+  AgentVersionConfig,
   AgentCreatePayload,
   AgentDetail,
   AgentExecutionRead,
@@ -176,5 +177,47 @@ export function useTestAgent(
       queryClient.invalidateQueries({ queryKey: agentKeys.executions(variables.agentId) })
       options?.onSuccess?.(data, variables, context, mutation)
     },
+  })
+}
+
+// ------------------------------------------------------------ versions (Milestone 15)
+
+export async function createAgentVersion(agentId: string, version: AgentVersionConfig): Promise<AgentVersionRead> {
+  const { data } = await apiClient.post<AgentVersionRead>(`/agents/${agentId}/versions`, { version })
+  return data
+}
+
+/** Saving an edit creates a new draft version; published versions stay immutable. */
+export function useCreateAgentVersion(
+  options?: UseMutationOptions<AgentVersionRead, Error, { agentId: string; version: AgentVersionConfig }>,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ agentId, version }) => createAgentVersion(agentId, version),
+    ...options,
+    onSuccess: (data, variables, context, mutation) => {
+      queryClient.invalidateQueries({ queryKey: agentKeys.detail(variables.agentId) })
+      queryClient.invalidateQueries({ queryKey: agentKeys.versions(variables.agentId) })
+      queryClient.invalidateQueries({ queryKey: agentKeys.list() })
+      options?.onSuccess?.(data, variables, context, mutation)
+    },
+  })
+}
+
+/** Copies an agent's draft configuration (tools and knowledge bases included) into a new agent. */
+export function useDuplicateAgent() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (agentId: string) => {
+      const source = await getAgent(agentId)
+      const { versionToConfig } = await import('@/features/agents/helpers')
+      return createAgent({
+        name: `Copy of ${source.agent.name}`.slice(0, 255),
+        description: source.agent.description ?? undefined,
+        version: versionToConfig(source.draft),
+      })
+    },
+    meta: { success: 'Agent duplicated' },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: agentKeys.list() }),
   })
 }

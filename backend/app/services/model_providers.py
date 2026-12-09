@@ -92,6 +92,31 @@ class OpenAIProvider:
         )
 
 
+def get_chat_model(request: AgentProviderRequest):
+    """Chat model used by the tool-calling loop (patched in tests)."""
+    settings = get_settings()
+    if settings.llm_provider == "ollama":
+        # Server-level choice (never per request): local Ollama through its
+        # OpenAI-compatible endpoint, same as the ai_agent node.
+        return ChatOpenAI(
+            model=request.model,
+            api_key=settings.ollama_api_key,
+            base_url=settings.ollama_base_url,
+            temperature=request.temperature,
+            timeout=request.timeout_seconds,
+            max_tokens=request.max_tokens,
+        )
+    if not settings.openai_api_key:
+        raise ProviderNotConfiguredError("OPENAI_API_KEY is not configured on the server")
+    return ChatOpenAI(
+        model=request.model,
+        api_key=settings.openai_api_key,
+        temperature=request.temperature,
+        timeout=request.timeout_seconds,
+        max_tokens=request.max_tokens,
+    )
+
+
 def get_provider(provider_name: str) -> ModelProvider:
     if provider_name == "openai":
         return OpenAIProvider()

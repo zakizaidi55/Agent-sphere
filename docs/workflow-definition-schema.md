@@ -190,3 +190,16 @@ Enforced by `app.engine.validation.validate_workflow_definition`:
 `require_executable=False` (a draft may reference not-yet-executable node
 types while being edited). `POST /workflows/{id}/publish` and
 `POST /workflows/{id}/execute` both run with `require_executable=True`.
+
+## Human approval node (Milestone 11)
+
+`human_approval` is now executable. It pauses the workflow and routes along its `approved` or `rejected`
+outgoing edge (expired requests follow `rejected` unless `onExpire: "fail"`). Config keys are documented in
+[human-approval.md](human-approval.md).
+
+## Trigger declaration nodes (Milestone 10)
+
+`schedule_trigger` and `webhook_trigger` nodes configure how a published workflow is started. They are
+validated at publish, synced into `workflow_triggers`, must not have edges, and are not part of the execution
+graph (the single `manual_trigger` remains the entry node). Config keys are documented in
+[triggers-and-automation.md](triggers-and-automation.md).

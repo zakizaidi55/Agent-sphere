@@ -3,6 +3,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limit import reset_rate_limits
+from app.core.webhook_rate_limit import reset_webhook_rate_limits
 from app.core.tenant_context import TenantContext, get_tenant_context
 from app.db.seed import seed_permissions_and_roles
 from app.main import app
@@ -44,8 +46,15 @@ def _reset_rate_limit_state():
     this it would leak between tests (e.g. a login test tripping the
     429 threshold for an unrelated later test)."""
     reset_rate_limits()
+    reset_webhook_rate_limits()
+    # Tests must never depend on (or pollute) a shared Redis for rate limits.
+    os.environ["WEBHOOK_RATE_LIMIT_BACKEND"] = "memory"
+    get_settings.cache_clear()
     yield
+    os.environ.pop("WEBHOOK_RATE_LIMIT_BACKEND", None)
+    get_settings.cache_clear()
     reset_rate_limits()
+    reset_webhook_rate_limits()
 
 
 async def _ensure_test_database() -> None:
@@ -109,7 +118,18 @@ async def db_session():
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
-    yield session_maker
+    # Event dispatch / scheduler open their own sessions (outside request
+    # scope); point them at the test database too.
+    with (
+        patch("app.services.event_dispatch.AsyncSessionLocal", new=session_maker),
+        patch("app.services.trigger_scheduler.AdminSessionLocal", new=session_maker),
+        patch("app.services.approval_service.AdminSessionLocal", new=session_maker),
+        patch("app.services.notifications.AdminSessionLocal", new=session_maker),
+        patch("app.billing.quota.AsyncSessionLocal", new=session_maker),
+        patch("app.billing.quota.AdminSessionLocal", new=session_maker),
+        patch("app.api.v1.billing.AdminSessionLocal", new=session_maker),
+    ):
+        yield session_maker
     app.dependency_overrides.pop(get_db, None)
     await engine.dispose()
 

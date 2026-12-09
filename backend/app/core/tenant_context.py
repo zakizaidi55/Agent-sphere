@@ -1,13 +1,13 @@
 import uuid
 from dataclasses import dataclass
 
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user, get_current_user_for_stream
-from app.models.identity import Membership, MembershipStatus
+from app.models.identity import Membership, MembershipStatus, Tenant, TenantStatus
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,14 @@ class TenantContext:
     membership_status: MembershipStatus
 
 
+# Paths that stay reachable while a workspace is deactivated/archived, so owners can see
+# the state and reactivate it, and users can still switch to another workspace.
+INACTIVE_ALLOWED_PREFIXES = ("/api/v1/workspace", "/api/v1/organizations", "/api/v1/usage", "/api/v1/plans",
+                             "/api/v1/subscription", "/api/v1/auth")
+
+
 async def get_tenant_context(
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
@@ -93,6 +100,17 @@ async def get_tenant_context(
         {"tenant_id": str(membership.tenant_id)},
     )
 
+    tenant_status = (await db.execute(
+        select(Tenant.status).where(Tenant.id == membership.tenant_id))).scalar_one_or_none()
+    if tenant_status is not None and tenant_status != TenantStatus.active and not (
+        request.url.path.startswith(INACTIVE_ALLOWED_PREFIXES)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_423_LOCKED,
+            detail={"code": "workspace_inactive", "message": f"This workspace is {tenant_status.value}.",
+                    "workspaceStatus": tenant_status.value},
+        )
+
     return TenantContext(
         user_id=user_id,
         tenant_id=membership.tenant_id,
@@ -102,6 +120,7 @@ async def get_tenant_context(
 
 
 async def get_tenant_context_for_stream(
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user_for_stream),
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
@@ -113,6 +132,7 @@ async def get_tenant_context_for_stream(
     browser EventSource clients.
     """
     return await get_tenant_context(
+        request=request,
         db=db,
         current_user=current_user,
         x_tenant_id=x_tenant_id,

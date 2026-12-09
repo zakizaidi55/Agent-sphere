@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentFormPage } from '@/pages/AgentFormPage'
 
@@ -12,6 +13,16 @@ vi.mock('@/features/agents/api', () => ({
     isPending: false,
     error: null,
   }),
+}))
+
+vi.mock('@/features/tools/api', () => ({
+  useToolCatalog: () => ({ data: { tools: [], categories: [] }, isLoading: false, error: null }),
+  useConnections: () => ({ data: [] }),
+  apiErrorMessage: (e: Error) => e.message,
+}))
+
+vi.mock('@/features/knowledge/api', () => ({
+  useKnowledgeBases: () => ({ data: [], isLoading: false, error: null }),
 }))
 
 vi.mock('react-router-dom', async () => {
@@ -27,7 +38,9 @@ describe('AgentFormPage', () => {
     const queryClient = new QueryClient()
     render(
       <QueryClientProvider client={queryClient}>
-        <AgentFormPage />
+        <MemoryRouter>
+          <AgentFormPage />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
 

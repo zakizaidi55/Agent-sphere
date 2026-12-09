@@ -11,8 +11,10 @@ AgentExecutionStatus = Literal["pending", "running", "completed", "failed"]
 
 
 class AgentToolConfig(BaseModel):
-    tool_id: UUID
-    permissions: list[str] = Field(default_factory=list)
+    #: Registry key, e.g. "github.list_repos" (see GET /tools).
+    tool_key: str = Field(min_length=3, max_length=128)
+    #: "read" and/or "write"; write tools only run when "write" is granted.
+    permissions: list[Literal["read", "write"]] = Field(default_factory=lambda: ["read"])
     configuration: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -75,7 +77,7 @@ class AgentToolRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: UUID
-    tool_id: UUID
+    tool_key: str | None = None
     permissions: list[str]
     configuration: dict[str, Any]
 

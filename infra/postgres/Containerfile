@@ -1,0 +1,12 @@
+# Local-development Postgres 16 with pgvector (Milestone 13).
+# Same Alpine/musl base as the previous `postgres:16-alpine` image, so an
+# existing data volume stays compatible. pgvector is compiled from a pinned tag.
+FROM docker.io/library/postgres:16-alpine AS build
+ARG PGVECTOR_VERSION=v0.8.1
+RUN apk add --no-cache --virtual .build build-base git \
+ && git clone --branch ${PGVECTOR_VERSION} --depth 1 https://github.com/pgvector/pgvector.git /tmp/pgvector \
+ && cd /tmp/pgvector && make OPTFLAGS="" with_llvm=no && make with_llvm=no install
+
+FROM docker.io/library/postgres:16-alpine
+COPY --from=build /usr/local/lib/postgresql/vector.so /usr/local/lib/postgresql/
+COPY --from=build /usr/local/share/postgresql/extension/vector* /usr/local/share/postgresql/extension/

@@ -5,6 +5,7 @@ export type ExecutionStatus =
   | 'failed'
   | 'cancelled'
   | 'retrying'
+  | 'waiting_approval'
 
 export type NodeExecutionStatus =
   | 'pending'
@@ -12,6 +13,7 @@ export type NodeExecutionStatus =
   | 'completed'
   | 'failed'
   | 'skipped'
+  | 'waiting'
 
 export interface NodeExecutionRead {
   id: string

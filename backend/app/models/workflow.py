@@ -107,8 +107,10 @@ class WorkflowVersion(Base):
     )
 
     workflow: Mapped["Workflow"] = relationship(back_populates="versions")
+    # The database cascades (ON DELETE CASCADE); let it, instead of the ORM loading every execution first
+    # (that path failed with a 500 when deleting a workflow that already had executions).
     executions: Mapped[list["WorkflowExecution"]] = relationship(
-        back_populates="workflow_version"
+        back_populates="workflow_version", passive_deletes=True
     )
 
 
@@ -119,6 +121,8 @@ class ExecutionStatus(str, enum.Enum):
     failed = "failed"
     cancelled = "cancelled"
     retrying = "retrying"
+    # Paused at a human_approval node; durable (checkpointed), not retried/recovered.
+    waiting_approval = "waiting_approval"
 
 
 class NodeExecutionStatus(str, enum.Enum):
@@ -127,6 +131,7 @@ class NodeExecutionStatus(str, enum.Enum):
     completed = "completed"
     failed = "failed"
     skipped = "skipped"
+    waiting = "waiting"
 
 
 class WorkflowExecution(Base):

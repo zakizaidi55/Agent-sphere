@@ -14,7 +14,7 @@ export interface AgentRead {
 }
 
 export interface AgentToolConfig {
-  tool_id: string
+  tool_key: string
   permissions: string[]
   configuration: Record<string, unknown>
 }
@@ -60,7 +60,7 @@ export interface AgentVersionRead {
   published_at: string | null
   tools: Array<{
     id: string
-    tool_id: string
+    tool_key: string | null
     permissions: string[]
     configuration: Record<string, unknown>
   }>

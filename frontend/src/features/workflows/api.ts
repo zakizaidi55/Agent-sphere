@@ -273,6 +273,7 @@ export function useDeleteWorkflow() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: deleteWorkflow,
+    meta: { success: 'Workflow deleted' },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
     },
@@ -351,6 +352,7 @@ export function useExecution(executionId: string | undefined) {
     refetchInterval: (query) => {
       const current = query.state.data
       if (!current) return false
+      if (current.status === 'waiting_approval') return 3000
       return current.status === 'queued' || current.status === 'running' || current.status === 'retrying'
         ? 1500
         : false
@@ -413,3 +415,44 @@ export function useRetryExecution(
     },
   })
 }
+
+// ------------------------------------------------------------ list management (Milestone 15)
+
+function useListMutation<TVars, TData>(
+  fn: (v: TVars) => Promise<TData>,
+  success: string,
+) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    meta: { success },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: workflowKeys.list() })
+    },
+  })
+}
+
+export const useRenameWorkflow = () =>
+  useListMutation(
+    async (v: { id: string; name: string; description: string }) =>
+      (await apiClient.put<WorkflowDetail>(`/workflows/${v.id}`, { name: v.name, description: v.description })).data,
+    'Workflow updated',
+  )
+
+export const useArchiveWorkflow = () =>
+  useListMutation(async (id: string) => (await apiClient.post<WorkflowDetail>(`/workflows/${id}/archive`)).data, 'Workflow archived')
+
+export const useUnarchiveWorkflow = () =>
+  useListMutation(async (id: string) => (await apiClient.post<WorkflowDetail>(`/workflows/${id}/unarchive`)).data, 'Workflow restored')
+
+/** Copies the current *draft* definition into a new draft workflow named "Copy of …". */
+export async function duplicateWorkflow(id: string): Promise<WorkflowDetail> {
+  const source = await getWorkflow(id)
+  const created = await createWorkflow({ name: `Copy of ${source.name}`.slice(0, 255), description: source.description ?? '' })
+  const { data } = await apiClient.put<WorkflowDetail>(`/workflows/${created.id}/definition`, {
+    definition: source.draft.definition,
+  })
+  return data
+}
+
+export const useDuplicateWorkflow = () => useListMutation(duplicateWorkflow, 'Workflow duplicated')

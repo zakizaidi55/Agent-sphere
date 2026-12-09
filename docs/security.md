@@ -256,3 +256,72 @@ belongs to).
   `False` on registration, but nothing currently flips it to `True` or
   gates any behavior on it — reserved for a future milestone alongside
   the invite-acceptance flow.
+
+## Triggers and webhooks (Milestone 10)
+
+- Webhook secrets: server-generated, Fernet-encrypted at rest, shown once, never logged/audited/listed;
+  HMAC-SHA256 signatures with timestamp tolerance + unique-signature replay protection; constant-time compares.
+- Public ingress resolves `public_id -> (tenant, trigger)` via a narrow SECURITY DEFINER function; all
+  later queries run under RLS with that tenant. Callers cannot select a workflow or tenant.
+- Request-size limit, per-IP and per-trigger rate limits, JSON-Schema payload validation, idempotency keys.
+- Triggers cannot bypass publication (only the published version runs), definition validation, input-size
+  limits, or the per-workflow active-execution cap. Event triggers have a recursion guard.
+- Trigger configuration changes are audit-logged (`trigger.*`) without secrets.
+- Residual: webhook/scheduler paths rely on the DB owner role bypassing RLS for cross-tenant lookup/claim.
+
+## Human approval (Milestone 11)
+
+- Approval requests, history, notifications and LangGraph checkpoints are tenant-scoped with RLS (`FORCE ROW
+  LEVEL SECURITY`); a test runs the whole flow under the restricted `agentsphere_app` role.
+- Decisions require `approval:decide` plus assignment (user / role / open), optional self-approval ban; requests
+  invisible to a user (or in another tenant) return 404. Decisions are atomic (`FOR UPDATE`) with one vote per user.
+- Approvers see a masked, size-limited context snapshot chosen by the workflow author, never raw execution data.
+- Every lifecycle change is audit-logged (`approval.*`); comments/decisions are length-limited.
+
+
+## Tools & integrations (Milestone 12)
+
+Full detail: [tools-and-integrations.md](tools-and-integrations.md).
+
+- **Credentials**: Fernet (`MultiFernet`) with keys from `INTEGRATION_ENCRYPTION_KEYS` (never in source/DB);
+  ciphertext bound to `tenant_id:connection_id`; never returned/logged; revocation overwrites the ciphertext.
+- **SSRF**: scheme/port allow-list, own DNS resolution, every address must be globally routable, DNS pinning,
+  manual redirect re-validation with credential stripping, header validation, byte-capped responses, timeouts.
+- **Authorisation at execution time**: tool enabled on the agent version, argument schema, invoking user's
+  permissions, read-only vs read/write, connection tenant/provider/status/ownership, per-run and per-tenant limits.
+- **Approval binding**: sensitive calls pause for approval; the approval is bound to `hash(tool, arguments, connection)`
+  and refused if anything differs at execution time.
+- **Prompt injection**: tool results are untrusted data; they cannot widen what the agent is allowed to do.
+  Mitigation, not elimination.
+- **Known limits**: live providers unverified here; revocation is local (provider-side token remains valid until
+  revoked at the provider); `TOOL_HTTP_ALLOW_PRIVATE_NETWORKS` is dev/test only; Drive folder restriction is
+  direct-parent only; in-process limiter fallback is per-worker.
+- Fixed while building this (pre-existing, only visible under the real RLS role): `POST /agents/{id}/publish`
+  returned 500 (confirmed live) because the tenant context was not re-applied after commit — the same commit-then-read
+  pattern existed in the other agent endpoints and in `execute_agent`, all now re-apply it; the checkpointer's background writes could
+  overlap node DB use (now `durability="sync"`).
+
+
+## Knowledge bases & RAG (Milestone 13)
+
+Full detail: [knowledge-base-rag.md](knowledge-base-rag.md).
+
+- **Isolation**: every retrieval is one SQL statement constrained by `tenant_id`, authorised `knowledge_base_id`s and
+  document status; forced RLS on `knowledge_bases`, `kb_documents`, `kb_document_blobs`, `kb_chunks` is an independent second
+  layer. Tests assert the SQL text, the result with a deliberately bypassed authorisation step, and RLS under the app role.
+- **Uploads are untrusted**: extension + MIME + content sniffing, size/page/char/chunk limits, zip-bomb guard, parsing in a
+  worker thread with a timeout, filenames sanitised, bytes stored in an RLS table (no filesystem paths).
+- **Documents are untrusted input to the model**: passages are wrapped as untrusted external content, never merged into system
+  instructions, and cannot widen tools/permissions/approvals; citations come from retrieval, not model text.
+- **Limits**: no OCR; injection resistance is mitigation; API and worker must share embedding configuration.
+
+
+## Workspaces, plans and quotas (Milestone 14)
+
+Full detail: [workspace-usage.md](workspace-usage.md).
+
+- **Tenant resolution** is unchanged: `X-Tenant-Id` is a hint re-verified against an active membership on every request; inactive workspaces answer 423 except for a small allow-list.
+- **Authorisation**: new permissions on the existing RBAC catalog; ownership transfer, deactivate/delete and plan changes are owner-only; platform plan/override management needs `platform:manage_plans`.
+- **Counters are not user-writable**: no API writes usage; `usage_events` etc. are forced-RLS (forged inserts rejected for the app role); `plans` is read-only for the app role; `audit_logs` is append-only for the app role.
+- **Quota integrity**: per-(workspace, resource) advisory locks make check+insert atomic; reservations/leases expire so abandoned work cannot block forever; idempotency keys stop retries double counting.
+- **Privacy**: usage metadata never stores prompts, document text or credentials (key filter); audit metadata is non-sensitive.

@@ -113,7 +113,7 @@ async def test_workflow_ai_agent_node_executes_managed_agent(client, db_session)
 
     detail = await client.get(f"/api/v1/executions/{execution_body['id']}")
     assert detail.status_code == 200
-    assert detail.json()["status"] == "completed"
+    assert detail.json()["status"] == "completed", detail.json()
     assert detail.json()["outputData"]["result"]["response"] == "managed agent response"
 
 

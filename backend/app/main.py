@@ -1,7 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
+from app.billing.errors import QuotaError
 from app.core.config import get_settings
 from app.core.request_logging import request_logging_middleware
 
@@ -18,6 +20,12 @@ app.add_middleware(
 )
 
 app.middleware("http")(request_logging_middleware)
+
+
+@app.exception_handler(QuotaError)
+async def quota_error_handler(_: Request, exc: QuotaError) -> JSONResponse:
+    """Quota/plan rejections are policy outcomes, not technical failures: structured body, 402/423."""
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
 
 app.include_router(api_router, prefix="/api/v1")
 

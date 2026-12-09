@@ -12,7 +12,11 @@ from sqlalchemy.orm import selectinload
 from app.core.database import AsyncSessionLocal, get_db
 from app.core.authorization import require_permission, require_permission_for_stream
 from app.core.tenant_context import TenantContext
-from app.engine.executor import ExecutionError, create_retry_execution
+from app.engine.executor import (
+    ExecutionError,
+    _restore_tenant_context,
+    create_retry_execution,
+)
 from app.models.workflow import ExecutionStatus, WorkflowExecution, WorkflowVersion
 from app.schemas.execution import (
     ExecutionEventRead,
@@ -256,11 +260,24 @@ async def cancel_execution(
         "cancel_requested_by": str(tenant_ctx.user_id),
     }
 
+    after_commit = []
     if execution.status in {ExecutionStatus.queued, ExecutionStatus.retrying}:
         execution.status = ExecutionStatus.cancelled
         execution.cancelled_at = now
         execution.completed_at = now
         execution.error_message = "Execution cancelled"
+        # cancelled before a worker started it: never counted against the plan
+        from app.billing.quota import release_reservation
+
+        await release_reservation(db, tenant_ctx.tenant_id, f"wfexec:{execution.id}")
+    elif execution.status == ExecutionStatus.waiting_approval:
+        # Paused at a human approval: nothing is running, so cancel directly.
+        # Cancelling the pending approval request(s) also cancels the
+        # execution and drops its checkpoints.
+        from app.services.approval_service import cancel_pending_for_execution
+
+        after_commit = await cancel_pending_for_execution(db, execution, tenant_ctx.user_id)
+        await db.refresh(execution)
 
     event = await record_execution_event(
         db,
@@ -277,11 +294,16 @@ async def cancel_execution(
 
     await db.flush()
     await db.commit()
+    await _restore_tenant_context(db, tenant_ctx.tenant_id)
     await db.refresh(execution)
     await publish_execution_event(
         str(tenant_ctx.tenant_id),
         build_execution_event_payload(event),
     )
+    if after_commit:
+        from app.services.approval_service import run_after_commit
+
+        await run_after_commit(after_commit)
     return WorkflowExecutionSummary.model_validate(execution)
 
 

@@ -8,6 +8,19 @@ from app.models.agent import (
     AgentTool,
     AgentVersion,
 )
+from app.models.billing import Plan, QuotaReservation, UsageEvent, UsageRollup, UsageWarning, WorkspaceSubscription
+from app.models.knowledge import KbChunk, KbDocument, KbDocumentBlob, KnowledgeBase
+from app.models.integration import IntegrationConnection, ToolExecution
+from app.models.approval import (
+    ApprovalEvent,
+    ApprovalRequest,
+    ApprovalStatus,
+    Notification,
+    NotificationOutbox,
+    WorkflowCheckpoint,
+    WorkflowCheckpointBlob,
+    WorkflowCheckpointWrite,
+)
 from app.models.identity import (
     AuditLog,
     Invitation,
@@ -22,6 +35,14 @@ from app.models.identity import (
     TenantStatus,
     User,
 )
+from app.models.trigger import (
+    TriggerRun,
+    TriggerRunStatus,
+    TriggerState,
+    TriggerType,
+    WebhookDelivery,
+    WorkflowTrigger,
+)
 from app.models.workflow import (
     ExecutionEvent,
     ExecutionStatus,
@@ -34,6 +55,18 @@ from app.models.workflow import (
 )
 
 __all__ = [
+    "Plan",
+    "QuotaReservation",
+    "UsageEvent",
+    "UsageRollup",
+    "UsageWarning",
+    "WorkspaceSubscription",
+    "KbChunk",
+    "KbDocument",
+    "KbDocumentBlob",
+    "KnowledgeBase",
+    "IntegrationConnection",
+    "ToolExecution",
     "Base",
     "User",
     "Tenant",
@@ -62,4 +95,18 @@ __all__ = [
     "ExecutionStatus",
     "NodeExecution",
     "NodeExecutionStatus",
+    "ApprovalRequest",
+    "ApprovalEvent",
+    "ApprovalStatus",
+    "NotificationOutbox",
+    "Notification",
+    "WorkflowCheckpoint",
+    "WorkflowCheckpointBlob",
+    "WorkflowCheckpointWrite",
+    "WorkflowTrigger",
+    "TriggerRun",
+    "TriggerRunStatus",
+    "TriggerState",
+    "TriggerType",
+    "WebhookDelivery",
 ]

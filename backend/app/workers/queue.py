@@ -47,3 +47,19 @@ async def enqueue_workflow_execution_job(
         )
     finally:
         await redis.aclose()
+
+
+async def enqueue_document_job(document_id: str, *, tenant_id: str, revision: int) -> None:
+    """Deterministic job id => re-enqueueing the same revision is a no-op."""
+    redis = await create_arq_pool()
+    try:
+        await redis.enqueue_job(
+            "process_document_job",
+            document_id,
+            tenant_id,
+            revision,
+            _job_id=f"kbdoc:{document_id}:{revision}",
+            _queue_name=get_settings().workflow_queue_name,
+        )
+    finally:
+        await redis.aclose()

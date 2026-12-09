@@ -17,6 +17,10 @@ import {
 import { getDevAccessToken } from '@/lib/api-client'
 import type { ExecutionEventRead } from '@/types/execution'
 import { useQueryClient } from '@tanstack/react-query'
+import { usePermissions } from '@/app/usePermissions'
+import { JsonInspector } from '@/features/workflows/JsonInspector'
+import { apiClient } from '@/lib/api-client'
+import { useQuery } from '@tanstack/react-query'
 import { Loader2, RotateCcw, Square } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
@@ -29,6 +33,12 @@ function statusVariant(status: string) {
 
 export function ExecutionDetailPage() {
   const { executionId } = useParams<{ executionId: string }>()
+  const { can } = usePermissions()
+  const toolRuns = useQuery({
+    queryKey: ['tool-executions', 'run', executionId],
+    enabled: !!executionId && can('tool:read'),
+    queryFn: async () => (await apiClient.get<{ items: { id: string; toolKey: string; status: string; agentId: string | null; durationMs: number | null; approvalId: string | null }[] }>('/tool-executions', { params: { workflowExecutionId: executionId, limit: 50 } })).data.items,
+  })
   const queryClient = useQueryClient()
   const [liveEvents, setLiveEvents] = useState<ExecutionEventRead[]>([])
 
@@ -111,16 +121,13 @@ export function ExecutionDetailPage() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl p-8">
+    <div className="mx-auto max-w-5xl p-4 md:p-8">
       <div className="mb-6 flex items-center justify-between">
         <div>
           <h1 className="text-xl font-semibold">Execution Timeline</h1>
           <p className="text-sm text-muted-foreground">Execution {execution.id}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Link to="/executions">
-            <Button variant="outline" size="sm">Back to Monitoring</Button>
-          </Link>
           <Button
             variant="outline"
             size="sm"
@@ -154,7 +161,9 @@ export function ExecutionDetailPage() {
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Workflow</span>
-              <span>{execution.workflowName} (v{execution.workflowVersionNumber})</span>
+              <Link className="underline" to={`/workflows/${execution.workflowId}`}>
+                {execution.workflowName} (v{execution.workflowVersionNumber})
+              </Link>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Retry Count</span>
@@ -163,6 +172,22 @@ export function ExecutionDetailPage() {
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Current Node</span>
               <span>{execution.currentNodeId ?? '-'}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Duration</span>
+              <span data-testid="duration">
+                {execution.startedAt && execution.completedAt
+                  ? `${Math.max(0, Math.round((Date.parse(execution.completedAt) - Date.parse(execution.startedAt)) / 100) / 10)} s`
+                  : execution.startedAt ? 'running…' : '-'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Tokens (in / out)</span>
+              <span data-testid="tokens">
+                {execution.tokenUsage && (execution.tokenUsage.input_tokens != null || execution.tokenUsage.output_tokens != null)
+                  ? `${String(execution.tokenUsage.input_tokens ?? 0)} / ${String(execution.tokenUsage.output_tokens ?? 0)}`
+                  : 'not reported'}
+              </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Estimated Cost (USD)</span>
@@ -197,6 +222,50 @@ export function ExecutionDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      {execution.errorMessage && (
+        <div role="alert" data-testid="execution-error" className="mb-6 rounded-md border border-destructive/40 bg-red-50 p-3 text-sm text-red-950">
+          <p className="font-medium">Error</p>
+          <p>{execution.errorMessage}</p>
+          {execution.deadLetteredAt && <p className="mt-1 text-xs">Dead-lettered: retries are exhausted or unsafe.</p>}
+        </div>
+      )}
+      {execution.status === 'waiting_approval' && (
+        <div role="status" className="mb-6 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+          This run is paused for a human decision. <Link className="underline" to="/approvals">Open the approval inbox</Link>.
+        </div>
+      )}
+
+      <div className="mb-6 grid gap-3 md:grid-cols-2">
+        <JsonInspector title="Run input" value={execution.inputData} allowed={can('workflow:execute')} testId="run-input" />
+        <JsonInspector title="Run output" value={execution.outputData} allowed={can('workflow:execute')} testId="run-output" />
+        {execution.nodeExecutions.map((n) => (
+          <JsonInspector key={n.id} title={`Node ${n.nodeId}: ${n.status}${n.errorMessage ? ' (error)' : ''}`}
+            value={{ input: n.inputData, output: n.outputData, error: n.errorMessage }} allowed={can('workflow:execute')} />
+        ))}
+      </div>
+
+      {can('tool:read') && (toolRuns.data?.length ?? 0) > 0 && (
+        <Card className="mb-6">
+          <CardHeader>
+            <CardTitle>Tool calls and related agents</CardTitle>
+            <CardDescription>Tools executed by agents during this run.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-1 text-sm">
+            {toolRuns.data!.map((t) => (
+              <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2">
+                <span className="font-mono text-xs">{t.toolKey}</span>
+                <Badge variant={statusVariant(t.status === 'succeeded' ? 'completed' : t.status === 'failed' || t.status === 'denied' ? 'failed' : 'running')}>{t.status.replace('_', ' ')}</Badge>
+                <span className="text-xs text-muted-foreground">{t.durationMs != null ? `${t.durationMs} ms` : ''}</span>
+                <span className="space-x-2 text-xs">
+                  {t.agentId && <Link className="underline" to={`/agents/${t.agentId}`}>agent</Link>}
+                  {t.approvalId && <Link className="underline" to={`/approvals/${t.approvalId}`}>approval</Link>}
+                </span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

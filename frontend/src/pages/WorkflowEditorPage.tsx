@@ -267,7 +267,7 @@ export function WorkflowEditorPage() {
 
   if (isLoading) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center">
+      <div className="flex h-full w-full items-center justify-center">
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     )
@@ -275,14 +275,14 @@ export function WorkflowEditorPage() {
 
   if (isError || !data) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center text-sm text-muted-foreground">
+      <div className="flex h-full w-full items-center justify-center text-sm text-muted-foreground">
         Workflow not found.
       </div>
     )
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col">
+    <div className="flex h-full w-full flex-col">
       <EditorToolbar
         workflowId={workflowId}
         workflowStatus={data.status}
